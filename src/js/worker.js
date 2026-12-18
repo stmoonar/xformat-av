@@ -82,14 +82,16 @@ async function instantiate(onLog) {
 
 // ---- helpers -------------------------------------------------------------------------------
 
+// Yield with an ordinary task so that queued messages (cancel) run first.
+// (scheduler.yield() would resume this loop ahead of them.)
+const yieldChannel = new MessageChannel();
+const yieldWaiters = [];
+yieldChannel.port1.onmessage = () => yieldWaiters.shift()?.();
 const yieldNow = () =>
-  typeof scheduler !== "undefined" && scheduler.yield
-    ? scheduler.yield()
-    : new Promise((r) => {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = () => r();
-        ch.port2.postMessage(0);
-      });
+  new Promise((r) => {
+    yieldWaiters.push(r);
+    yieldChannel.port2.postMessage(0);
+  });
 
 function errorText(core) {
   return core.UTF8ToString(core._xf_error());

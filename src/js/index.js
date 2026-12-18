@@ -87,13 +87,18 @@ export async function createEngine(options = {}) {
     await start();
   };
 
-  const removeJobDir = async (id) => {
-    try {
-      const root = await navigator.storage.getDirectory();
-      const base = await root.getDirectoryHandle(opfsDir);
-      await base.removeEntry(id, { recursive: true });
-    } catch {
-      // gone already, or still locked
+  // After terminate() the worker's file locks are released a moment later: retry a few times.
+  const removeJobDir = async (id, attempts = 1) => {
+    for (let i = 0; i < attempts; i++) {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const base = await root.getDirectoryHandle(opfsDir);
+        await base.removeEntry(id, { recursive: true });
+        return;
+      } catch (e) {
+        if (e?.name === "NotFoundError") return;
+        await new Promise((r) => setTimeout(r, 200));
+      }
     }
   };
 
@@ -117,7 +122,7 @@ export async function createEngine(options = {}) {
       cancelTimer = setTimeout(async () => {
         if (!pending.has(id)) return;
         await restart("aborted");
-        await removeJobDir(id);
+        await removeJobDir(id, 10);
       }, 3000);
     };
     signal?.addEventListener("abort", cancel, { once: true });

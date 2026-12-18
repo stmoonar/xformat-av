@@ -56,11 +56,13 @@ export default defineConfig({
           name: "browser",
           include: ["tests/browser/**/*.test.js"],
           testTimeout: 120_000,
+          // one browser profile on disk: OPFS in a throwaway (incognito-like) context has a tiny quota
+          fileParallelism: false,
           browser: {
             enabled: true,
             headless: true,
             screenshotFailures: false,
-            provider: playwright({ launchOptions: { channel: "chrome" } }),
+            provider: playwright({ launchOptions: { channel: "chrome" }, persistentContext: "./node_modules/.cache/xfav-chrome-profile" }),
             instances: [{ browser: "chromium" }],
             commands: { ffprobe, ffmpegRef, saveOutput },
           },
