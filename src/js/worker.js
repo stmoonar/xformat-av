@@ -35,12 +35,19 @@ class JobError extends Error {
 
 // ---- loading -------------------------------------------------------------------------------
 
+// Size of the published core.wasm (filled in by build/build-js.mjs).
+const CORE_WASM_BYTES = 0;
+
 async function loadModule(url) {
   if (wasmModule) return;
   wasmURL = url;
   const resp = await fetch(url);
   if (!resp.ok) throw new JobError("load-failed", `Failed to download the engine (HTTP ${resp.status})`);
-  const total = Number(resp.headers.get("Content-Length")) || 0;
+  // Content-Length is the compressed size when the server compresses (Content-Encoding, visible
+  // same-origin); the body stream gives uncompressed bytes. Then the built size is the better total.
+  const length = Number(resp.headers.get("Content-Length")) || 0;
+  const encoded = !!resp.headers.get("Content-Encoding");
+  let total = !encoded && length ? length : CORE_WASM_BYTES || length;
   const reader = resp.body?.getReader();
   let bytes;
   if (!reader) {
@@ -54,6 +61,7 @@ async function loadModule(url) {
       if (done) break;
       chunks.push(value);
       loaded += value.length;
+      if (total && loaded > total) total = 0; // a different build than expected: unknown total
       const now = performance.now();
       if (now - last > 100) {
         last = now;
