@@ -132,16 +132,15 @@ export function argsToSpec(args, ctx) {
         if (pending.loop) input.loop = 1;
         if (pending.framerate) input.framerate = pending.framerate;
         if (pending.format) input.format = pending.format;
+        if (pending.stream_loop) input.stream_loop = pending.stream_loop;
         spec.inputs.push(input);
         used.push(idx);
         pending = {};
         break;
       }
       case "-ss":
+        if (!args.slice(i + 2).includes("-i")) throw new ArgsError("-ss is only supported before -i", a);
         pending.ss = parseTime(v(), a);
-        if (spec.inputs.length && pending.ss !== undefined && outputName === null && i === args.length - 1) {
-          // trailing -ss is not supported
-        }
         break;
       case "-t": {
         const t = parseTime(v(), a);
@@ -158,6 +157,9 @@ export function argsToSpec(args, ctx) {
         else (out.muxer_options ||= {}).loop = val;
         break;
       }
+      case "-stream_loop":
+        pending.stream_loop = Number(v());
+        break;
       case "-framerate":
         pending.framerate = v();
         break;

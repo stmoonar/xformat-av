@@ -132,7 +132,9 @@ async function pickEncoderConfig(info) {
   const crf = Number.isFinite(conf.crf) ? conf.crf : null;
   // no bitrate given: about 0.1 bit per pixel per frame (x264 CRF 23 lands in this range for typical video)
   const fallbackBitrate = Math.max(300_000, Math.round(width * height * fps * 0.1));
-  const base = { width, height, framerate: fps, avc: { format: "avc" }, latencyMode: "quality" };
+  // AVI (and raw streams) carry H.264 with start codes; MP4 / MOV / MKV / FLV use length prefixes + avcC
+  const annexb = /^(avi|h264|mpegts)$/.test(info.format || "");
+  const base = { width, height, framerate: fps, avc: { format: annexb ? "annexb" : "avc" }, latencyMode: "quality" };
   const candidates = [];
   for (const profile of ["high", "main", "baseline"]) {
     for (const hardwareAcceleration of ["no-preference", "prefer-software"]) {
@@ -269,7 +271,7 @@ async function runJob(msg) {
         output(chunk, meta) {
           try {
             const desc = meta?.decoderConfig?.description;
-            if (desc) {
+            if (desc && state.config.avc.format === "avc") {
               const bytes = desc instanceof ArrayBuffer ? new Uint8Array(desc) : new Uint8Array(desc.buffer, desc.byteOffset, desc.byteLength);
               const p = toHeap(core, bytes);
               const r = core._xf_set_extradata(ost, p, bytes.byteLength);
@@ -292,6 +294,10 @@ async function runJob(msg) {
       });
       state.encoder.configure(state.config);
       encoders.set(ost, state);
+      if (state.config.avc.format === "annexb") {
+        const r = core._xf_set_extradata(ost, 0, 0);
+        if (r < 0) throw new JobError("exit", errorText(core), { exitCode: r });
+      }
     };
 
     for (;;) {

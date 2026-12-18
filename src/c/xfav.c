@@ -67,6 +67,7 @@ typedef struct InputStream {
   int ready;              /* has a first frame (or reached EOF) */
   int eof;                /* decoder flushed and source closed */
   int64_t last_pts;       /* in st->time_base, for audio frames without pts */
+  int64_t last_end;       /* in st->time_base: end of the last frame sent to the graph (EOF timestamp) */
   int consumer_ost;       /* simple chain: output stream fed by this input stream, or -1 */
   AVFilterContext *consumer_ctx; /* filter_complex input pad */
   int consumer_pad;
@@ -81,6 +82,9 @@ typedef struct InputFile {
   int eof;
   int first_ist;          /* global index of stream 0 */
   int needed;             /* some stream is decoded or copied */
+  int loops_left;         /* -stream_loop: remaining extra passes (-1 = forever) */
+  int64_t max_end;        /* AV_TIME_BASE, largest packet end on the output timeline (after the offset) */
+  int64_t pass_origin;    /* output time at which the current pass started */
 } InputFile;
 
 typedef struct OutputStream {
@@ -143,14 +147,28 @@ enum { ST_IDLE, ST_INIT, ST_RUN, ST_FLUSH, ST_DONE, ST_FAILED };
 
 /* ------------------------------------------------------------------------------------------ */
 
+/* FFmpeg logs lines in pieces; collect them and pass whole lines to JavaScript. */
 static void log_cb(void *avcl, int level, const char *fmt, va_list vl) {
   static int print_prefix = 1;
-  char line[1024];
+  static char acc[2048];
+  static size_t acc_len = 0;
+  static int acc_level = AV_LOG_INFO;
+  char part[1024];
   if (level > av_log_get_level()) return;
-  av_log_format_line2(avcl, level, fmt, vl, line, sizeof(line), &print_prefix);
-  size_t n = strlen(line);
-  while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
-  if (n) xf_js_log(level, line);
+  av_log_format_line2(avcl, level, fmt, vl, part, sizeof(part), &print_prefix);
+  if (!acc_len) acc_level = level;
+  for (const char *p = part; *p; p++) {
+    if (*p == '\n' || *p == '\r') {
+      if (acc_len) {
+        acc[acc_len] = 0;
+        xf_js_log(acc_level, acc);
+        acc_len = 0;
+      }
+      acc_level = level;
+    } else if (acc_len < sizeof(acc) - 1) {
+      acc[acc_len++] = *p;
+    }
+  }
 }
 
 static int fail(int err, const char *fmt, ...) {
@@ -367,6 +385,10 @@ static int handle_sink_frame(OutputStream *ost, AVFrame *frame) {
   if (ost->js) {
     ret = hand_frame_to_js(ost, frame);
   } else {
+    /* the sink's time base can differ from the encoder's (audio: 1/sample_rate) */
+    if (frame->pts != AV_NOPTS_VALUE) frame->pts = av_rescale_q(frame->pts, tb, ost->enc->time_base);
+    if (frame->duration > 0) frame->duration = av_rescale_q(frame->duration, tb, ost->enc->time_base);
+    frame->time_base = ost->enc->time_base;
     ret = encode_frame(ost, frame);
   }
   av_frame_unref(frame);
@@ -516,6 +538,7 @@ static int create_source(InputStream *ist, AVFrame *first) {
     par->frame_rate = ist->st->avg_frame_rate.num ? ist->st->avg_frame_rate : ist->st->r_frame_rate;
     par->color_space = first ? first->colorspace : cp->color_space;
     par->color_range = first ? first->color_range : cp->color_range;
+    par->chroma_location = first ? first->chroma_location : cp->chroma_location;
   } else {
     par->format = first ? first->format : (ist->dec ? ist->dec->sample_fmt : cp->format);
     par->sample_rate = first ? first->sample_rate : cp->sample_rate;
@@ -541,6 +564,7 @@ static int create_sink(OutputStream *ost) {
 }
 
 static int open_encoder(OutputStream *ost);
+static int close_source(InputStream *ist);
 
 static int configure_graph(void) {
   int ret;
@@ -610,10 +634,7 @@ static int configure_graph(void) {
       av_frame_free(&f);
       if (ret < 0) return fail(ret, "Could not feed the filter graph");
     }
-    if (ist->eof) {
-      ret = av_buffersrc_close(ist->src, AV_NOPTS_VALUE, 0);
-      if (ret < 0) return fail(ret, "Could not close a filter source");
-    }
+    if (ist->eof && (ret = close_source(ist)) < 0) return ret;
   }
   if (header_ready()) return write_header();
   return 0;
@@ -726,7 +747,27 @@ static int all_sources_ready(void) {
   return 1;
 }
 
+static void note_frame_end(InputStream *ist, const AVFrame *frame) {
+  if (frame->pts == AV_NOPTS_VALUE) return;
+  int64_t dur = frame->duration;
+  if (dur <= 0) {
+    if (frame->sample_rate > 0) dur = av_rescale_q(frame->nb_samples, (AVRational){1, frame->sample_rate}, ist->st->time_base);
+    else {
+      AVRational fr = ist->st->avg_frame_rate.num ? ist->st->avg_frame_rate : ist->st->r_frame_rate;
+      dur = fr.num > 0 ? av_rescale_q(1, av_inv_q(fr), ist->st->time_base) : 1;
+    }
+  }
+  if (frame->pts + dur > ist->last_end || ist->last_end == AV_NOPTS_VALUE) ist->last_end = frame->pts + dur;
+}
+
+static int close_source(InputStream *ist) {
+  int ret = av_buffersrc_close(ist->src, ist->last_end, AV_BUFFERSRC_FLAG_PUSH);
+  if (ret < 0 && ret != AVERROR_EOF) return fail(ret, "Could not close a filter source");
+  return 0;
+}
+
 static int push_frame(InputStream *ist, AVFrame *frame) {
+  note_frame_end(ist, frame);
   if (!J.graph_ready) {
     AVFrame *c = av_frame_clone(frame);
     av_frame_unref(frame);
@@ -779,9 +820,8 @@ static int finish_input_stream(InputStream *ist) {
     if (!J.graph_ready) {
       ist->ready = 1;
       if (all_sources_ready()) return configure_graph();
-    } else {
-      ret = av_buffersrc_close(ist->src, AV_NOPTS_VALUE, 0);
-      if (ret < 0) return fail(ret, "Could not close a filter source");
+    } else if ((ret = close_source(ist)) < 0) {
+      return ret;
     }
   }
   for (int k = 0; k < ist->nb_copy; k++) {
@@ -815,11 +855,37 @@ static int copy_packet(InputStream *ist, OutputStream *ost, const AVPacket *in) 
 
 /* ---- reading ----------------------------------------------------------------------------- */
 
+/* -stream_loop: start the file again, shifting timestamps by the length of the previous pass. */
+static int loop_file(InputFile *f) {
+  for (unsigned s = 0; s < f->ic->nb_streams; s++) {
+    InputStream *ist = &J.ists[f->first_ist + s];
+    if (ist->decode && !ist->eof && ist->dec) {
+      int ret = decode_packet(ist, NULL);
+      if (ret < 0) return ret;
+      avcodec_flush_buffers(ist->dec);
+    }
+  }
+  int64_t st0 = f->ic->start_time != AV_NOPTS_VALUE ? f->ic->start_time : 0;
+  int64_t ts = st0 + f->start_time;
+  int ret = avformat_seek_file(f->ic, -1, INT64_MIN, ts, ts, 0);
+  if (ret < 0) return fail(ret, "Could not loop the input");
+  int64_t len = f->max_end - f->pass_origin;
+  if (len <= 0) len = 1;
+  f->ts_offset += len;
+  f->pass_origin = f->max_end;
+  if (f->loops_left > 0) f->loops_left--;
+  return 0;
+}
+
 static int read_file(int fi) {
   InputFile *f = &J.files[fi];
   AVPacket *pkt = av_packet_alloc();
   if (!pkt) return AVERROR(ENOMEM);
   int ret = av_read_frame(f->ic, pkt);
+  if ((ret == AVERROR_EOF || (ret < 0 && avio_feof(f->ic->pb))) && f->loops_left != 0) {
+    av_packet_free(&pkt);
+    return loop_file(f);
+  }
   if (ret == AVERROR_EOF || ret == AVERROR(EIO) || (ret < 0 && avio_feof(f->ic->pb))) {
     av_packet_free(&pkt);
     f->eof = 1;
@@ -842,6 +908,13 @@ static int read_file(int fi) {
   if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += off;
   if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += off;
   pkt->time_base = ist->st->time_base;
+  {
+    int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+    if (ts != AV_NOPTS_VALUE) {
+      int64_t end = to_us(ts + (pkt->duration > 0 ? pkt->duration : 0), ist->st->time_base);
+      if (end > f->max_end) f->max_end = end;
+    }
+  }
   ret = 0;
   for (int k = 0; k < ist->nb_copy && ret >= 0; k++) ret = copy_packet(ist, &J.osts[ist->copy_osts[k]], pkt);
   if (ret >= 0 && ist->decode && !ist->eof) {
@@ -914,7 +987,11 @@ static int open_inputs(const cJSON *inputs) {
     const char *fmtname = jstr(in, "format");
     const AVInputFormat *ifmt = fmtname ? av_find_input_format(fmtname) : NULL;
     if (fmtname && !ifmt) return fail(0, "Unknown input format '%s'", fmtname);
-    if (jnum(in, "loop", 0) > 0) av_dict_set(&opts, "loop", "1", 0);
+    if (jnum(in, "loop", 0) > 0) {
+      /* only the image2 reader can loop a picture (png_pipe would win the probe and ignore -loop) */
+      av_dict_set(&opts, "loop", "1", 0);
+      if (!ifmt) ifmt = av_find_input_format("image2");
+    }
     const char *fr = jstr(in, "framerate");
     if (fr) av_dict_set(&opts, "framerate", fr, 0);
     int ret = avformat_open_input(&f->ic, path, ifmt, &opts);
@@ -932,6 +1009,7 @@ static int open_inputs(const cJSON *inputs) {
       if (ret < 0) av_log(NULL, AV_LOG_WARNING, "Could not seek input %d to %.3f\n", i, ss);
     }
     f->ts_offset = -(st0 + f->start_time);
+    f->loops_left = (int)jnum(in, "stream_loop", 0);
     f->first_ist = total;
     total += f->ic->nb_streams;
     av_dump_format(f->ic, i, path, 0);
@@ -948,6 +1026,7 @@ static int open_inputs(const cJSON *inputs) {
       ist->st = f->ic->streams[s];
       ist->consumer_ost = -1;
       ist->last_pts = AV_NOPTS_VALUE;
+      ist->last_end = AV_NOPTS_VALUE;
       ist->st->discard = AVDISCARD_ALL;
     }
   }
@@ -1531,6 +1610,11 @@ int xf_set_extradata(int i, const uint8_t *data, int size) {
   if (J.header_written) return 0; /* already written; later changes are ignored */
   AVCodecParameters *cp = ost->st->codecpar;
   av_freep(&cp->extradata);
+  cp->extradata_size = 0;
+  if (size <= 0) { /* Annex B stream: parameter sets travel in the packets */
+    ost->has_extradata = 1;
+    return header_ready() ? write_header() : 0;
+  }
   cp->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE);
   if (!cp->extradata) return AVERROR(ENOMEM);
   memcpy(cp->extradata, data, size);

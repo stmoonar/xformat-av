@@ -3,3 +3,4 @@ build/work/
 node_modules/
 dist/
 *.tgz
+tests/browser/debug.test.js

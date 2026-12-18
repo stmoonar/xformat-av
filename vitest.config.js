@@ -26,13 +26,23 @@ function ffmpegRef(_ctx, args, outName) {
   const dir = mkdtempSync(join(tmpdir(), "xfav-ref-"));
   const fixtures = join(process.cwd(), "tests/fixtures");
   try {
-    const mapped = args.map((a, i) => (args[i - 1] === "-i" ? join(fixtures, a) : a === outName ? join(dir, outName) : a));
+    // Homebrew's ffmpeg has no libvorbis: use its built-in Vorbis encoder for the reference
+    let mapped = args.map((a, i) => (args[i - 1] === "-i" ? join(fixtures, a) : a === outName ? join(dir, outName) : a === "libvorbis" ? "vorbis" : a));
+    if (mapped.includes("vorbis")) mapped.splice(mapped.length - 1, 0, "-strict", "-2");
     execFileSync("ffmpeg", ["-v", "error", "-y", ...mapped], { encoding: "utf8" });
     const json = execFileSync("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-count_packets", "-of", "json", join(dir, outName)], { encoding: "utf8" });
     return JSON.parse(json);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// Debug helper: keep an engine output for inspection (XFAV_DEBUG_DIR must be set)
+function saveOutput(_ctx, base64, name) {
+  const dir = process.env.XFAV_DEBUG_DIR;
+  if (!dir) return null;
+  writeFileSync(join(dir, name), Buffer.from(base64, "base64"));
+  return join(dir, name);
 }
 
 export default defineConfig({
@@ -52,7 +62,7 @@ export default defineConfig({
             screenshotFailures: false,
             provider: playwright({ launchOptions: { channel: "chrome" } }),
             instances: [{ browser: "chromium" }],
-            commands: { ffprobe, ffmpegRef },
+            commands: { ffprobe, ffmpegRef, saveOutput },
           },
         },
       },

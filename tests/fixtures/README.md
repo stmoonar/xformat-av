@@ -9,3 +9,4 @@ Real public-domain / CC0 material only (copied from the xFormat.space test fixtu
 | `apollo11-clip.mp3` | Audio of `apollo11-clip.mp4`, MP3 96 kb/s | Public domain (NASA) | |
 | `apollo11-clip-portrait.mp4` | `apollo11-clip.mp4` cropped to 100×180, 4 s, re-encoded | Public domain (NASA) | Different size, for concat tests |
 | `cake-small.png` | Derived from [Wikimedia Commons: "25 Jahre Wikipedia"-Torte.jpg](https://commons.wikimedia.org/wiki/File:%2225_Jahre_Wikipedia%22-Torte.jpg), resized to 320 px | CC0 | Still picture for picture + audio → video |
+| `apollo11-clip.gif` | `apollo11-clip.mp4`: `ffmpeg -ss 1 -t 2 -i … -vf "fps=10,scale=160:-1:flags=lanczos"` | Public domain (NASA) | 160×90, 2 s animated GIF, for GIF → MP4 |

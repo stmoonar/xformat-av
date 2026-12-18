@@ -10,7 +10,7 @@ export async function fixture(name) {
   return new File([await resp.blob()], name);
 }
 
-const toBase64 = async (blob) => {
+export const toBase64 = async (blob) => {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
