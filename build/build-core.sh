@@ -21,4 +21,8 @@ WASM_OPT="$(dirname "$(command -v emcc)")/../bin/wasm-opt"
 [ -x "$WASM_OPT" ] || WASM_OPT="$EMSDK/upstream/bin/wasm-opt"
 "$WASM_OPT" -Oz --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int \
   --enable-sign-ext --enable-mutable-globals "$OUT/core.wasm" -o "$OUT/core.wasm"
+# The published files must not carry paths of the machine that built them.
+if grep -a -q -e "$ROOT" -e "$HOME" "$OUT/core.wasm" "$OUT/core.js"; then
+  echo "core.wasm / core.js contain a local path ($ROOT or $HOME)"; exit 1
+fi
 node "$ROOT/build/size-report.mjs"

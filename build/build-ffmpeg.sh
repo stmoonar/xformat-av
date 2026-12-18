@@ -27,6 +27,8 @@ emconfigure ./configure \
   | tee "$BLD/ffmpeg-configure.txt" >/dev/null
 
 # Licence gate: the whole package must stay LGPL. Never ship a GPL / nonfree build.
+# keep a copy without local paths in the repository (SOURCES.md links to it)
+mkdir -p "$ROOT/docs" && sed "s#$ROOT/##g" "$BLD/ffmpeg-configure.txt" > "$ROOT/docs/ffmpeg-configure.txt"
 grep -q "^License: LGPL version 2.1 or later" "$BLD/ffmpeg-configure.txt" || {
   echo "FFmpeg configure did not report LGPL-2.1+:"; grep "^License" "$BLD/ffmpeg-configure.txt"; exit 1; }
 

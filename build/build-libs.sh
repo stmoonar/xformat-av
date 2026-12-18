@@ -42,6 +42,7 @@ unpack libvpx-$LIBVPX_VERSION.tar.gz libvpx
   --disable-install-bins --disable-install-docs --disable-webm-io --disable-libyuv \
   --disable-vp9 --disable-vp8-decoder --enable-vp8-encoder \
   --disable-multithread --disable-runtime-cpu-detect --size-limit=16384x16384 >/dev/null \
+  && sed -i.bak "s#$ROOT/##g" vpx_config.c \
   && emmake make -j"$JOBS" >/dev/null && emmake make install >/dev/null)
 
 log cJSON $CJSON_VERSION

@@ -47,6 +47,7 @@
   ],
   "homepage": "https://xformat.space",
   "scripts": {
+    "setup": "bash build/setup-emsdk.sh",
     "fetch": "bash build/fetch.sh",
     "build:libs": "bash build/build-libs.sh",
     "build:ffmpeg": "bash build/build-ffmpeg.sh",

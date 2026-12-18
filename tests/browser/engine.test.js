@@ -175,4 +175,18 @@ describe("engine", () => {
     await e.release(file);
     e.terminate();
   });
+
+  it("turns a rotation-tagged video upright when re-encoding, and keeps the tag on stream copy", async () => {
+    const e = await engine();
+    const input = await fixture("apollo11-clip-rot90.mp4"); // 320×180 pixels, rotation 90
+    const enc = await e.exec(["-i", input.name, "-c:v", "libvpx", "-b:v", "500k", "-an", "up.webm"], { inputs: [input] });
+    const v1 = streamsOf(await probeOnHost(new File([enc.file], "up.webm")), "video")[0];
+    expect([v1.width, v1.height]).toEqual([180, 320]);
+    await e.release(enc.file);
+    const copy = await e.exec(["-i", input.name, "-c", "copy", "same.mp4"], { inputs: [input] });
+    const v2 = streamsOf(await probeOnHost(new File([copy.file], "same.mp4")), "video")[0];
+    expect([v2.width, v2.height]).toEqual([320, 180]);
+    expect(Math.abs(v2.side_data_list?.find((d) => "rotation" in d)?.rotation)).toBe(90);
+    await e.release(copy.file);
+  });
 });

@@ -1,0 +1,124 @@
+install prefix            build/work/prefix
+source path               .
+C compiler                emcc
+C library                 
+host C compiler           gcc
+host C library            
+ARCH                      c (generic)
+big-endian                no
+runtime cpu detection     no
+debug symbols             no
+strip symbols             no
+optimize for size         no
+optimizations             yes
+static                    yes
+shared                    no
+network support           no
+threading support         no
+safe bitstream reader     yes
+texi2html enabled         no
+perl enabled              yes
+pod2man enabled           yes
+makeinfo enabled          no
+makeinfo supports HTML    no
+experimental features     yes
+xmllint enabled           yes
+
+External libraries:
+iconv                   libopus                 libvpx
+libmp3lame              libvorbis               zlib
+
+External libraries providing hardware acceleration:
+
+Libraries:
+avcodec                 avformat                swresample
+avfilter                avutil                  swscale
+
+Programs:
+
+Enabled decoders:
+aac                     mjpegb                  prores
+aac_latm                mp1float                qtrle
+ac3                     mp2float                rawvideo
+adpcm_ima_qt            mp3float                svq1
+adpcm_ima_wav           mpeg1video              svq3
+adpcm_ms                mpeg2video              theora
+alac                    mpeg4                   vc1
+amrnb                   msmpeg4v1               vorbis
+amrwb                   msmpeg4v2               vp3
+bmp                     msmpeg4v3               vp6
+cinepak                 msvideo1                vp6a
+dca                     opus                    vp6f
+dvvideo                 pcm_alaw                vp8
+eac3                    pcm_f32le               vp9
+flac                    pcm_f64le               webp
+flv                     pcm_mulaw               wmapro
+gif                     pcm_s16be               wmav1
+h263                    pcm_s16le               wmav2
+h263i                   pcm_s24be               wmv1
+h263p                   pcm_s24le               wmv2
+h264                    pcm_s32le               wmv3
+hevc                    pcm_u8
+mjpeg                   png
+
+Enabled encoders:
+aac                     libmp3lame              libvpx_vp8
+flac                    libopus                 pcm_s16le
+gif                     libvorbis               png
+
+Enabled hwaccels:
+
+Enabled parsers:
+aac                     h264                    png
+aac_latm                hevc                    vc1
+ac3                     mjpeg                   vorbis
+dca                     mpeg4video              vp8
+flac                    mpegaudio               vp9
+gif                     mpegvideo
+h263                    opus
+
+Enabled demuxers:
+aac                     eac3                    mov
+ac3                     flac                    mp3
+aiff                    flv                     mpegps
+amr                     gif                     mpegts
+asf                     image2                  mpegvideo
+avi                     image_png_pipe          ogg
+caf                     m4v                     w64
+dts                     matroska                wav
+
+Enabled muxers:
+adts                    image2pipe              mp4
+avi                     ipod                    ogg
+flac                    matroska                opus
+flv                     mov                     wav
+gif                     mp3                     webm
+
+Enabled protocols:
+file
+
+Enabled filters:
+aevalsrc                atempo                  scale
+afade                   atrim                   select
+aformat                 concat                  setpts
+alimiter                crop                    setsar
+anull                   format                  split
+anullsrc                fps                     transpose
+aresample               hflip                   trim
+areverse                null                    vflip
+asetpts                 pad                     volume
+asetrate                palettegen
+asplit                  paletteuse
+
+Enabled bsfs:
+aac_adtstoasc           hevc_mp4toannexb        pgs_frame_merge
+extract_extradata       mpeg4_unpack_bframes    vp9_superframe
+h264_mp4toannexb        null                    vp9_superframe_split
+
+Enabled indevs:
+
+Enabled outdevs:
+
+License: LGPL version 2.1 or later
+
+WARNING: Threading support was disabled or is not available on the target platform. This means that not only is this build not multi-threaded, but also that the libraries from this build MUST NOT be used in a multi-threaded environment.
