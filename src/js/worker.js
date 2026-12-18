@@ -372,8 +372,12 @@ async function runJob(msg) {
         const st = encoders.get(core._xf_event_ost());
         const ptr = core._xf_frame_data();
         const size = core._xf_frame_size();
-        const ts = Math.round(core._xf_frame_pts_us());
         const dur = Math.round(core._xf_frame_duration_us());
+        // a frame without a timestamp (NaN) follows the previous one
+        const pts = core._xf_frame_pts_us();
+        const ts = Number.isFinite(pts) ? Math.round(pts) : st.nextUs ?? 0;
+        st.nextUs = ts + (dur > 0 ? dur : st.lastDurUs ?? 0);
+        if (dur > 0) st.lastDurUs = dur;
         const frame = new VideoFrame(core.HEAPU8.subarray(ptr, ptr + size), {
           format: "I420",
           codedWidth: core._xf_frame_width(),

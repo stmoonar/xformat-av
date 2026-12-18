@@ -71,7 +71,7 @@ typedef struct InputStream {
   AVFifo *pending;        /* frames decoded before the graph was configured */
   int ready;              /* has a first frame (or reached EOF) */
   int eof;                /* decoder flushed and source closed */
-  int64_t last_pts;       /* in st->time_base, for audio frames without pts */
+  int64_t last_pts;       /* in st->time_base: where the next frame starts, for frames without pts */
   int64_t last_end;       /* in st->time_base: end of the last frame sent to the graph (EOF timestamp) */
   int consumer_ost;       /* simple chain: output stream fed by this input stream, or -1 */
   AVFilterContext *consumer_ctx; /* filter_complex input pad */
@@ -378,7 +378,7 @@ static int hand_frame_to_js(OutputStream *ost, AVFrame *frame) {
   J.frame_size = size;
   J.frame_w = frame->width;
   J.frame_h = frame->height;
-  J.frame_pts_us = (double)av_rescale_q(frame->pts, tb, AV_TIME_BASE_Q);
+  J.frame_pts_us = frame->pts == AV_NOPTS_VALUE ? NAN : (double)av_rescale_q(frame->pts, tb, AV_TIME_BASE_Q);
   J.frame_dur_us = frame->duration > 0 ? (double)av_rescale_q(frame->duration, tb, AV_TIME_BASE_Q) : 0;
   J.event_ost = ost->index;
   return XF_VIDEO_FRAME;
@@ -766,15 +766,19 @@ static int all_sources_ready(void) {
   return 1;
 }
 
+/* A video frame's duration in st->time_base: its own, else one frame at the stream's frame rate. */
+static int64_t video_frame_duration(const InputStream *ist, const AVFrame *frame) {
+  if (frame->duration > 0) return frame->duration;
+  AVRational fr = ist->st->avg_frame_rate.num ? ist->st->avg_frame_rate : ist->st->r_frame_rate;
+  return fr.num > 0 ? FFMAX(1, av_rescale_q(1, av_inv_q(fr), ist->st->time_base)) : 1;
+}
+
 static void note_frame_end(InputStream *ist, const AVFrame *frame) {
   if (frame->pts == AV_NOPTS_VALUE) return;
   int64_t dur = frame->duration;
   if (dur <= 0) {
     if (frame->sample_rate > 0) dur = av_rescale_q(frame->nb_samples, (AVRational){1, frame->sample_rate}, ist->st->time_base);
-    else {
-      AVRational fr = ist->st->avg_frame_rate.num ? ist->st->avg_frame_rate : ist->st->r_frame_rate;
-      dur = fr.num > 0 ? av_rescale_q(1, av_inv_q(fr), ist->st->time_base) : 1;
-    }
+    else dur = video_frame_duration(ist, frame);
   }
   if (frame->pts + dur > ist->last_end || ist->last_end == AV_NOPTS_VALUE) ist->last_end = frame->pts + dur;
 }
@@ -821,10 +825,16 @@ static int decode_packet(InputStream *ist, AVPacket *pkt) {
     }
     AVFrame *f = J.frame;
     f->pts = f->best_effort_timestamp;
-    if (f->pts == AV_NOPTS_VALUE && ist->st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && ist->last_pts != AV_NOPTS_VALUE)
-      f->pts = ist->last_pts;
-    if (ist->st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && f->pts != AV_NOPTS_VALUE)
-      ist->last_pts = f->pts + av_rescale_q(f->nb_samples, (AVRational){1, f->sample_rate}, ist->st->time_base);
+    /* Frames without a timestamp continue from the previous one, like the command-line program
+       does. Video: an AVI keeps only decode times, so the frames a B-frame decoder gives back when
+       it is flushed at the end have none. */
+    if (f->pts == AV_NOPTS_VALUE && ist->last_pts != AV_NOPTS_VALUE) f->pts = ist->last_pts;
+    if (f->pts != AV_NOPTS_VALUE) {
+      if (ist->st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+        ist->last_pts = f->pts + av_rescale_q(f->nb_samples, (AVRational){1, f->sample_rate}, ist->st->time_base);
+      else
+        ist->last_pts = f->pts + video_frame_duration(ist, f);
+    }
     f->time_base = ist->st->time_base;
     ret = push_frame(ist, f);
     if (ret < 0) return ret;

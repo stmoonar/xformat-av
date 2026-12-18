@@ -64,6 +64,9 @@ describe("video compression (VideoCompressor)", () => {
     compare(["-i", "apollo11-clip.mp4", ...X264, "-b:v", "300k", "-maxrate", "300k", "-bufsize", "600k", "-vf", SCALE_144, "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip.mp4"], "compressed.mp4"));
   it("bitrate, audio copied", () =>
     compare(["-i", "apollo11-clip.mp4", ...X264, "-b:v", "200k", "-maxrate", "200k", "-bufsize", "400k", "-c:a", "copy", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip.mp4"], "compressed.mp4"));
+  // AVI keeps only decode times: the frames a B-frame decoder returns at the end have no timestamp
+  it("HEVC AVI (B-frames) → MP4", () =>
+    compare(["-i", "apollo11-clip-hevc.avi", ...X264, "-b:v", "300k", "-maxrate", "300k", "-bufsize", "600k", "-c:a", "copy", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip-hevc.avi"], "compressed.mp4"));
   it("webm, no audio", () => compare(["-i", "apollo11-clip.mp4", ...VP8, "-b:v", "200k", "-maxrate", "200k", "-bufsize", "400k", "-an", "compressed.webm"], ["apollo11-clip.mp4"], "compressed.webm"));
 });
 
