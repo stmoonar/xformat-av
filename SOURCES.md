@@ -1,6 +1,6 @@
 # Sources and how to rebuild core.wasm
 
-`dist/core.wasm` and `dist/core.js` are built from the sources below with the scripts in [build/](build). Nothing else goes into them. Versions are pinned in [build/versions.env](build/versions.env) and every download is checked against [build/sources.sha256](build/sources.sha256).
+`dist/core.wasm` and `dist/core.js` are built from the sources below with the scripts in [build/](build). Nothing else goes into them. The engine's own source (`src/`) and the build scripts (`build/`) are included in the npm package; the third-party sources are downloaded by `build/fetch.sh` from the URLs below and checked against the SHA-256. Versions are pinned in [build/versions.env](build/versions.env) and every download is checked against [build/sources.sha256](build/sources.sha256).
 
 | Component | Version | License | Source | SHA-256 |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@ The engine's own code is [src/c/xfav.c](src/c/xfav.c) (the processing loop) and 
 On macOS or Linux with git, curl, make, pkg-config, Python 3 and Node 20+:
 
 ```sh
-git clone <this repository> && cd xformat-av
+npm pack xformat-av && tar xzf xformat-av-*.tgz && cd package   # or a clone of the repository
 bash build/setup-emsdk.sh   # installs Emscripten 7.0.5 into .toolchain/
 npm run build               # download + verify sources, build libraries, link core.wasm
 ```

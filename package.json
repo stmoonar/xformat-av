@@ -28,7 +28,15 @@
     "LICENSE",
     "LICENSES",
     "SOURCES.md",
-    "README.md"
+    "README.md",
+    "src/c/xfav.c",
+    "src/js",
+    "build/*.sh",
+    "build/*.mjs",
+    "build/versions.env",
+    "build/sources.sha256",
+    "docs/ffmpeg-configure.txt",
+    "docs/size-report.txt"
   ],
   "sideEffects": false,
   "keywords": [
