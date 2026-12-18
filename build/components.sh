@@ -18,7 +18,7 @@ mov matroska avi flv asf mpegts mpegps mpegvideo m4v ogg mp3 aac ac3 eac3 dts wa
 gif image2 image_png_pipe
 "
 
-MUXERS="mp4 mov ipod matroska webm avi flv mp3 adts wav ogg opus flac gif image2pipe"
+MUXERS="mp4 mov ipod matroska webm avi flv mp3 adts wav ogg opus flac gif image2 image2pipe"
 
 PARSERS="
 h264 hevc aac aac_latm mpegaudio mpeg4video mpegvideo vc1 ac3 dca vorbis opus flac vp8 vp9 png gif mjpeg h263

@@ -75,6 +75,8 @@ describe("trim / rotate / crop / resize / speed (MediaTrimmer and friends)", () 
   it("audio trim, stream copy", () => compare(["-ss", "1", "-i", "apollo11-clip.mp3", "-t", "4", "-c", "copy", "trimmed.mp3"], ["apollo11-clip.mp3"], "trimmed.mp3", { durationTol: 0.1 }));
   it("rotate 90 + flip", () =>
     compare(["-i", "apollo11-clip.mp4", "-map", "0:v:0", "-map", "0:a:0?", "-vf", "transpose=1,hflip", "-metadata:s:v:0", "rotate=0", ...X264, "-c:a", "copy", "-movflags", "+faststart", "rotated.mp4"], ["apollo11-clip.mp4"], "rotated.mp4"));
+  it("crop preview: one PNG frame, container guessed from .png", () =>
+    compare(["-ss", "1", "-i", "apollo11-clip.mp4", "-frames:v", "1", "-an", "-c:v", "png", "crop-frame.png"], ["apollo11-clip.mp4"], "crop-frame.png"));
   it("crop to a square", () =>
     compare(["-i", "apollo11-clip.mp4", "-map", "0:v:0", "-map", "0:a:0?", "-vf", "crop=180:180:70:0", ...X264, "-c:a", "copy", "-movflags", "+faststart", "cropped.mp4"], ["apollo11-clip.mp4"], "cropped.mp4"));
   it("resize short side 144", () =>

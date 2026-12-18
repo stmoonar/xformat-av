@@ -88,11 +88,12 @@ caf                     m4v                     w64
 dts                     matroska                wav
 
 Enabled muxers:
-adts                    image2pipe              mp4
-avi                     ipod                    ogg
-flac                    matroska                opus
-flv                     mov                     wav
-gif                     mp3                     webm
+adts                    image2pipe              ogg
+avi                     ipod                    opus
+flac                    matroska                wav
+flv                     mov                     webm
+gif                     mp3
+image2                  mp4
 
 Enabled protocols:
 file
