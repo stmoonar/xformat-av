@@ -15,6 +15,11 @@ emcc $OPT_FLAGS -Wall -Wno-deprecated-declarations -I"$PREFIX/include" \
   -sEXPORTED_FUNCTIONS="$EXPORTS" \
   -sEXPORTED_RUNTIME_METHODS='["FS","WORKERFS","HEAPU8","UTF8ToString","stringToNewUTF8"]' \
   -o "$OUT/core.js"
+# The worker always passes the wasm URL (locateFile / instantiateWasm). Drop Emscripten's own
+# new URL("core.wasm", import.meta.url) so bundlers do not emit the wasm a second time.
+sed -i.bak 's#new URL("core.wasm",import.meta.url)#"core.wasm"#' "$OUT/core.js" && rm "$OUT/core.js.bak"
+grep -q 'new URL("core.wasm"' "$OUT/core.js" && { echo "core.js still references core.wasm"; exit 1; }
+
 # Size pass on the linked module. The libraries are compiled with -O3; -Oz here only shrinks the
 # wasm (about 6%) and measured no slower (VP8+Vorbis transcode of the test clip: 1.40 s either way).
 WASM_OPT="$(dirname "$(command -v emcc)")/../bin/wasm-opt"
