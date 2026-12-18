@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>xformat-av benchmark</title></head>
+<body>
+<input type="file" id="file">
+<script type="module">
+// Runs one job on the file chosen in #file and reports time and the output's size / duration.
+window.runNew = async (args) => {
+  const { createEngine } = await import("/dist/index.js");
+  const file = document.getElementById("file").files[0];
+  const engine = await createEngine();
+  await engine.sweep({ olderThanMs: 0 });
+  const t0 = performance.now();
+  let progress = 0;
+  const { file: out, onDisk } = await engine.exec(args(file.name), { inputs: [file], onProgress: (p) => (progress = p.ratio) });
+  const seconds = (performance.now() - t0) / 1000;
+  const [info] = await engine.probe([out]);
+  const result = { seconds, size: out.size, onDisk, progress, duration: info.duration, streams: (info.streams || []).map((s) => s.codec) };
+  await engine.release(out);
+  engine.terminate();
+  return result;
+};
+// The engine the site used before: @ffmpeg/ffmpeg 0.12 + single-threaded @ffmpeg/core 0.12.10 (output in wasm memory).
+window.runOld = async (args) => {
+  const { FFmpeg, FFFSType } = await import("/old/ffmpeg/dist/esm/index.js");
+  const file = document.getElementById("file").files[0];
+  const ffmpeg = new FFmpeg();
+  const base = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+  const blobURL = async (u, type) => URL.createObjectURL(new Blob([await (await fetch(u)).arrayBuffer()], { type }));
+  await ffmpeg.load({ coreURL: await blobURL(`${base}/ffmpeg-core.js`, "text/javascript"), wasmURL: await blobURL(`${base}/ffmpeg-core.wasm`, "application/wasm") });
+  await ffmpeg.createDir("/mnt");
+  await ffmpeg.mount(FFFSType.WORKERFS, { files: [file] }, "/mnt");
+  const a = args(`/mnt/${file.name}`);
+  const t0 = performance.now();
+  const code = await ffmpeg.exec(a);
+  if (code !== 0) throw new Error(`exit ${code}`);
+  const data = await ffmpeg.readFile(a[a.length - 1]);
+  return { seconds: (performance.now() - t0) / 1000, size: data.length };
+};
+window.ready = true;
+</script>
+</body></html>

@@ -121,7 +121,17 @@ Chrome / Edge 102+, Firefox 114+, Safari 16.4+ (module Workers and OPFS sync acc
 
 ## Benchmark
 
-See [docs/benchmark.md](docs/benchmark.md).
+A 2.71 GB, 14.5-minute 1080p video in desktop Chrome (Apple M4), memory of all Chrome processes together (about 600 MB of it is Chrome itself):
+
+| Job | Time | Peak memory |
+|---|---|---|
+| Remux MP4 → MKV | 13 s | 813 MB |
+| Remux MP4 → MP4 with `+faststart` | 17 s | 879 MB |
+| Audio → MP3 | 10 s | 811 MB |
+| Re-encode to H.264 (browser encoder) + AAC | 8 min 14 s | 891 MB |
+| Same remux with an earlier engine that keeps the output in wasm memory | no result after 29 min | 4.1 GB, then its worker stopped |
+
+Method and raw numbers: [docs/benchmark.md](docs/benchmark.md).
 
 ## How it works
 
