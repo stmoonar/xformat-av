@@ -1,0 +1,67 @@
+{
+  "name": "xformat-av",
+  "version": "0.1.0",
+  "description": "Convert, cut and filter audio and video in the browser with a small single-threaded WebAssembly engine. Writes output straight to disk (OPFS), encodes H.264 with the browser's own encoder, needs no COOP/COEP. LGPL.",
+  "type": "module",
+  "license": "LGPL-2.1-or-later",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./worker.js": "./dist/worker.js",
+    "./core.js": "./dist/core.js",
+    "./core.wasm": "./dist/core.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/args.js",
+    "dist/worker.js",
+    "dist/opfsfs.js",
+    "dist/core.js",
+    "dist/core.wasm",
+    "index.d.ts",
+    "LICENSE",
+    "LICENSES",
+    "SOURCES.md",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "keywords": [
+    "wasm",
+    "webassembly",
+    "video",
+    "audio",
+    "transcode",
+    "convert",
+    "remux",
+    "browser",
+    "opfs",
+    "webcodecs",
+    "worker",
+    "lgpl"
+  ],
+  "homepage": "https://xformat.space",
+  "scripts": {
+    "fetch": "bash build/fetch.sh",
+    "build:libs": "bash build/build-libs.sh",
+    "build:ffmpeg": "bash build/build-ffmpeg.sh",
+    "build:core": "bash build/build-core.sh",
+    "build:js": "node build/build-js.mjs",
+    "build": "npm run fetch && npm run build:libs && npm run build:ffmpeg && npm run build:core && npm run build:js",
+    "test": "vitest run --project unit",
+    "test:browser": "vitest run --project browser"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@vitest/browser-playwright": "^5.1.2",
+    "playwright": "^1.66.1",
+    "vitest": "^5.1.2"
+  }
+}
