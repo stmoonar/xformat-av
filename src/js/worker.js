@@ -8,6 +8,10 @@ const XF_VIDEO_FRAME = 1;
 const XF_ENCODER_CONFIG = 2;
 const XF_VIDEO_FLUSH = 3;
 const XF_DONE = 4;
+const XF_DECODER_QUERY = 5;
+const XF_AUDIO_PACKET = 6;
+const XF_AUDIO_EOF = 7;
+const DECODER_QUEUE_MAX = 16;
 
 const ENCODER_QUEUE_MAX = 4;
 const YIELD_MS = 30;
@@ -223,6 +227,7 @@ async function runJob(msg) {
   let opened = false;
   let noSpace = false;
   const encoders = new Map(); // ost -> { encoder, keyintUs, lastKeyUs, crf, error, frames }
+  const decoders = new Map(); // input stream -> AudioDecoder
   try {
     // inputs: one directory per input so equal names do not collide
     FS.mkdir("/in");
@@ -252,7 +257,9 @@ async function runJob(msg) {
       FS.mkdir("/out"); // MEMFS fallback
     }
 
-    const specPtr = core.stringToNewUTF8(JSON.stringify(spec));
+    // AAC is decoded by the browser when it can (patent licences are the browser vendor's; see README)
+    const browserDecoders = typeof AudioDecoder !== "undefined" && !testHooks.noBrowserDecoders ? ["aac"] : [];
+    const specPtr = core.stringToNewUTF8(JSON.stringify({ ...spec, browser_decoders: browserDecoders }));
     const ret = core._xf_open(specPtr);
     core._free(specPtr);
     opened = true;
@@ -302,6 +309,49 @@ async function runJob(msg) {
       }
     };
 
+    const setupDecoder = async (ist) => {
+      const info = readJSON(core, core._xf_ist_info(ist));
+      const size = info.extradataSize;
+      const ptr = core._xf_ist_extradata(ist);
+      const config = { codec: "mp4a.40.2", sampleRate: info.sampleRate, numberOfChannels: info.channels };
+      if (size > 0 && ptr) config.description = core.HEAPU8.slice(ptr, ptr + size);
+      let ok = false;
+      try {
+        ok = !!(await AudioDecoder.isConfigSupported(config)).supported;
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        const decoder = new AudioDecoder({
+          output(data) {
+            try {
+              const frames = data.numberOfFrames;
+              const channels = data.numberOfChannels;
+              const bytes = frames * channels * 4;
+              const p = core._malloc(bytes || 4);
+              for (let c = 0; c < channels; c++) {
+                const view = new Float32Array(core.HEAPU8.buffer, p + c * frames * 4, frames);
+                data.copyTo(view, { planeIndex: c, format: "f32-planar" });
+              }
+              const r = core._xf_push_audio(ist, p, frames, channels, data.sampleRate, data.timestamp);
+              core._free(p);
+              if (r < 0) fail(new JobError("exit", errorText(core), { exitCode: r }));
+            } catch (e) {
+              fail(e);
+            } finally {
+              data.close();
+            }
+          },
+          error(e) {
+            fail(new JobError("exit", `Audio decoder error: ${e.message}`));
+          },
+        });
+        decoder.configure(config);
+        decoders.set(ist, decoder);
+      }
+      core._xf_set_js_decoder(ist, ok ? 1 : 0);
+    };
+
     for (;;) {
       if (cancelled.has(id)) throw new JobError("aborted", "Cancelled");
       if (pendingError) throw pendingError;
@@ -335,6 +385,33 @@ async function runJob(msg) {
           await new Promise((r) => st.encoder.addEventListener("dequeue", r, { once: true }));
           lastYield = performance.now();
         }
+      } else if (ev === XF_DECODER_QUERY) {
+        await setupDecoder(core._xf_event_ost());
+      } else if (ev === XF_AUDIO_PACKET) {
+        const decoder = decoders.get(core._xf_event_ost());
+        const ptr = core._xf_packet_data();
+        const size = core._xf_packet_size();
+        const pts = core._xf_packet_pts_us();
+        const dur = core._xf_packet_duration_us();
+        decoder.decode(
+          new EncodedAudioChunk({
+            type: "key",
+            timestamp: Number.isFinite(pts) ? Math.round(pts) : 0,
+            ...(dur > 0 ? { duration: Math.round(dur) } : {}),
+            data: core.HEAPU8.slice(ptr, ptr + size),
+          })
+        );
+        if (decoder.decodeQueueSize > DECODER_QUEUE_MAX) {
+          await new Promise((r) => decoder.addEventListener("dequeue", r, { once: true }));
+          lastYield = performance.now();
+        }
+      } else if (ev === XF_AUDIO_EOF) {
+        const ist = core._xf_event_ost();
+        await decoders.get(ist)?.flush();
+        if (pendingError) throw pendingError;
+        const r = core._xf_js_decoder_done(ist);
+        if (r < 0) throw new JobError("exit", errorText(core), { exitCode: r });
+        lastYield = performance.now();
       } else if (ev === XF_VIDEO_FLUSH) {
         const st = encoders.get(core._xf_event_ost());
         if (st) await st.encoder.flush();
@@ -353,6 +430,7 @@ async function runJob(msg) {
     if (pendingError) throw pendingError;
     post({ type: "progress", id, timeUs: core._xf_out_time_us() });
     for (const st of encoders.values()) st.encoder.close();
+    for (const d of decoders.values()) d.close();
     core._xf_close();
     opened = false;
 
@@ -372,6 +450,13 @@ async function runJob(msg) {
     }
     post({ type: "done", id, files, logs, onDisk: !!opfsOK });
   } catch (e) {
+    for (const d of decoders.values()) {
+      try {
+        d.close();
+      } catch {
+        // already closed
+      }
+    }
     for (const st of encoders.values()) {
       try {
         st.encoder.close();

@@ -38,6 +38,8 @@
 #include <libavutil/display.h>
 #include <libavutil/fifo.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/intreadwrite.h>
+#include <libavutil/macros.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 
@@ -47,6 +49,9 @@
 #define XF_ENCODER_CONFIG 2 /* configure the browser encoder for xf_event_ost() (xf_ost_info) */
 #define XF_VIDEO_FLUSH 3    /* flush the browser encoder for xf_event_ost(), push its packets, then step */
 #define XF_DONE 4           /* output finished and closed */
+#define XF_DECODER_QUERY 5  /* may the browser decode input stream xf_event_ost()? answer with xf_set_js_decoder */
+#define XF_AUDIO_PACKET 6   /* an AAC packet for the browser decoder (xf_packet_*) */
+#define XF_AUDIO_EOF 7      /* flush the browser decoder for xf_event_ost(), push its output, then xf_js_decoder_done */
 /* negative values: error, message in xf_error() */
 
 EM_JS(void, xf_js_log, (int level, const char *msg), {
@@ -72,7 +77,17 @@ typedef struct InputStream {
   AVFilterContext *consumer_ctx; /* filter_complex input pad */
   int consumer_pad;
   int copy_started;
+  int js_dec;             /* AAC decoded by the browser: 1 = asking, 2 = yes, -1 = no (wasm decoder) */
+  int js_eof_pending;
+  AVFifo *js_trims;       /* per packet sent to the browser: what FFmpeg's decoder would drop */
 } InputStream;
+
+/* Container instructions the browser decoder does not see: packets marked "discard" (edit-list pre-roll)
+   and AV_PKT_DATA_SKIP_SAMPLES (encoder delay / padding). FFmpeg's decoders apply them; so do we. */
+typedef struct JsTrim {
+  int64_t pts_us;
+  int skip_start, skip_end, discard;
+} JsTrim;
 
 typedef struct InputFile {
   AVFormatContext *ic;
@@ -140,6 +155,7 @@ static struct {
   double frame_pts_us, frame_dur_us;
   AVFrame *frame;
   AVPacket *pkt;
+  AVPacket *js_pkt;       /* packet handed to the browser decoder */
   char error[1024];
 } J;
 
@@ -812,21 +828,32 @@ static int decode_packet(InputStream *ist, AVPacket *pkt) {
   }
 }
 
+static int finish_decoding(InputStream *ist) {
+  int ret;
+  ist->eof = 1;
+  if (!J.graph_ready) {
+    ist->ready = 1;
+    if (all_sources_ready()) return configure_graph();
+  } else if ((ret = close_source(ist)) < 0) {
+    return ret;
+  }
+  return 0;
+}
+
 static int finish_input_stream(InputStream *ist) {
+  for (int k = 0; k < ist->nb_copy; k++) ost_finish(&J.osts[ist->copy_osts[k]]);
+  if (ist->decode && !ist->eof && ist->js_dec == 2) {
+    /* the browser decoder still holds packets: let JavaScript flush it first */
+    if (!ist->js_eof_pending) {
+      ist->js_eof_pending = 1;
+      push_event(XF_AUDIO_EOF, ist->global);
+    }
+    return 0;
+  }
   if (ist->decode && !ist->eof) {
     int ret = decode_packet(ist, NULL);
     if (ret < 0) return ret;
-    ist->eof = 1;
-    if (!J.graph_ready) {
-      ist->ready = 1;
-      if (all_sources_ready()) return configure_graph();
-    } else if ((ret = close_source(ist)) < 0) {
-      return ret;
-    }
-  }
-  for (int k = 0; k < ist->nb_copy; k++) {
-    OutputStream *ost = &J.osts[ist->copy_osts[k]];
-    ost_finish(ost);
+    return finish_decoding(ist);
   }
   return 0;
 }
@@ -922,6 +949,24 @@ static int read_file(int fi) {
     int64_t ts_us = to_us(pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts, ist->st->time_base);
     if (f->recording_time != INT64_MAX && ts_us != AV_NOPTS_VALUE && ts_us > f->recording_time + AV_TIME_BASE) {
       ret = finish_input_stream(ist);
+    } else if (ist->js_dec == 2) {
+      JsTrim t = {0};
+      int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+      t.pts_us = ts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(ts, ist->st->time_base, AV_TIME_BASE_Q);
+      t.discard = !!(pkt->flags & AV_PKT_FLAG_DISCARD);
+      size_t sd_size = 0;
+      const uint8_t *sd = av_packet_get_side_data(pkt, AV_PKT_DATA_SKIP_SAMPLES, &sd_size);
+      if (sd && sd_size >= 10) {
+        t.skip_start = AV_RL32(sd);
+        t.skip_end = AV_RL32(sd + 4);
+      }
+      if (t.discard || t.skip_start || t.skip_end) av_fifo_write(ist->js_trims, &t, 1);
+      av_packet_unref(J.js_pkt);
+      ret = av_packet_ref(J.js_pkt, pkt);
+      if (ret >= 0) {
+        J.event_ost = ist->global;
+        ret = XF_AUDIO_PACKET;
+      }
     } else {
       ret = decode_packet(ist, pkt);
     }
@@ -1342,6 +1387,13 @@ static int open_output(const cJSON *out) {
   return 0;
 }
 
+static int browser_decodes(const char *codec) {
+  const cJSON *list = cJSON_GetObjectItemCaseSensitive(J.spec, "browser_decoders");
+  const cJSON *it;
+  cJSON_ArrayForEach(it, list) if (cJSON_IsString(it) && !strcmp(it->valuestring, codec)) return 1;
+  return 0;
+}
+
 static int setup_decoders(void) {
   for (int i = 0; i < J.nb_ists; i++) {
     InputStream *ist = &J.ists[i];
@@ -1361,6 +1413,11 @@ static int setup_decoders(void) {
     if (ret < 0) return fail(ret, "Could not open the %s decoder", dec->name);
     ist->pending = av_fifo_alloc2(16, sizeof(AVFrame *), AV_FIFO_FLAG_AUTO_GROW);
     av_fifo_auto_grow_limit(ist->pending, 4096);
+    if (ist->st->codecpar->codec_id == AV_CODEC_ID_AAC && browser_decodes("aac")) {
+      ist->js_dec = 1;
+      ist->js_trims = av_fifo_alloc2(16, sizeof(JsTrim), AV_FIFO_FLAG_AUTO_GROW);
+      push_event(XF_DECODER_QUERY, ist->global);
+    }
   }
   return 0;
 }
@@ -1401,6 +1458,7 @@ int xf_open(const char *json) {
   if (!J.spec) return fail(0, "Invalid job description (JSON)");
   J.frame = av_frame_alloc();
   J.pkt = av_packet_alloc();
+  J.js_pkt = av_packet_alloc();
   J.mux_queue = av_fifo_alloc2(64, sizeof(AVPacket *), AV_FIFO_FLAG_AUTO_GROW);
   av_fifo_auto_grow_limit(J.mux_queue, 1 << 16);
   int ret = open_inputs(cJSON_GetObjectItemCaseSensitive(J.spec, "inputs"));
@@ -1428,6 +1486,12 @@ int xf_open(const char *json) {
     if ((ret = write_header()) < 0) return ret;
   }
   J.state = J.need_graph && !J.graph_ready ? ST_INIT : ST_RUN;
+  return 0;
+}
+
+static int js_flush_pending(void) {
+  for (int i = 0; i < J.nb_ists; i++)
+    if (J.ists[i].js_eof_pending) return 1;
   return 0;
 }
 
@@ -1481,6 +1545,7 @@ static int step_run(void) {
   }
   /* 3. read more input */
   int fi = choose_file();
+  if (fi < 0 && js_flush_pending()) return XF_AGAIN;
   if (fi < 0) {
     /* nothing left to read: everything that is not finished yet is done */
     for (int i = 0; i < J.nb_osts; i++)
@@ -1500,7 +1565,7 @@ static int step_run(void) {
     return XF_AGAIN;
   }
   ret = read_file(fi);
-  return ret < 0 ? ret : XF_AGAIN;
+  return ret < 0 ? ret : ret > 0 ? ret : XF_AGAIN;
 }
 
 static int step_flush(void) {
@@ -1546,12 +1611,14 @@ int xf_step(void) {
   switch (J.state) {
   case ST_INIT: {
     int fi = choose_file();
+    if (fi < 0 && js_flush_pending()) return XF_AGAIN;
     if (fi < 0) {
       /* every source reached EOF without a frame */
       for (int i = 0; i < J.nb_ists; i++)
         if (J.ists[i].decode) J.ists[i].ready = 1;
       if ((ret = configure_graph()) < 0) return ret;
-    } else if ((ret = read_file(fi)) < 0) {
+    } else if ((ret = read_file(fi)) != 0) {
+      if (J.graph_ready && J.state == ST_INIT) J.state = ST_RUN;
       return ret;
     }
     if (J.graph_ready) J.state = ST_RUN;
@@ -1640,6 +1707,110 @@ int xf_push_packet(int i, const uint8_t *data, int size, double pts_us, double d
   return mux_packet(ost, pkt);
 }
 
+/* ---- browser decoder interface ----------------------------------------------------------- */
+
+/* JSON description of an input stream (codec, sample rate, channels, profile). Free with xf_free. */
+EMSCRIPTEN_KEEPALIVE
+char *xf_ist_info(int g) {
+  if (g < 0 || g >= J.nb_ists) return NULL;
+  AVCodecParameters *cp = J.ists[g].st->codecpar;
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "codec", avcodec_get_name(cp->codec_id));
+  cJSON_AddNumberToObject(o, "sampleRate", cp->sample_rate);
+  cJSON_AddNumberToObject(o, "channels", cp->ch_layout.nb_channels);
+  cJSON_AddNumberToObject(o, "profile", cp->profile);
+  cJSON_AddNumberToObject(o, "extradataSize", cp->extradata_size);
+  char *s = cJSON_PrintUnformatted(o);
+  cJSON_Delete(o);
+  return s;
+}
+EMSCRIPTEN_KEEPALIVE uint8_t *xf_ist_extradata(int g) { return g >= 0 && g < J.nb_ists ? J.ists[g].st->codecpar->extradata : NULL; }
+
+EMSCRIPTEN_KEEPALIVE
+void xf_set_js_decoder(int g, int ok) {
+  if (g >= 0 && g < J.nb_ists && J.ists[g].js_dec == 1) {
+    J.ists[g].js_dec = ok ? 2 : -1;
+    if (ok) av_log(NULL, AV_LOG_INFO, "Input %d stream %d: decoded by the browser\n", J.ists[g].file, J.ists[g].index);
+  }
+}
+
+EMSCRIPTEN_KEEPALIVE uint8_t *xf_packet_data(void) { return J.js_pkt->data; }
+EMSCRIPTEN_KEEPALIVE int xf_packet_size(void) { return J.js_pkt->size; }
+EMSCRIPTEN_KEEPALIVE double xf_packet_pts_us(void) {
+  const InputStream *ist = &J.ists[J.event_ost];
+  int64_t ts = J.js_pkt->pts != AV_NOPTS_VALUE ? J.js_pkt->pts : J.js_pkt->dts;
+  return ts == AV_NOPTS_VALUE ? NAN : (double)av_rescale_q(ts, ist->st->time_base, AV_TIME_BASE_Q);
+}
+EMSCRIPTEN_KEEPALIVE double xf_packet_duration_us(void) {
+  const InputStream *ist = &J.ists[J.event_ost];
+  return J.js_pkt->duration > 0 ? (double)av_rescale_q(J.js_pkt->duration, ist->st->time_base, AV_TIME_BASE_Q) : 0;
+}
+
+/* Decoded audio from the browser: planar float, channel after channel. */
+EMSCRIPTEN_KEEPALIVE
+int xf_push_audio(int g, const float *data, int nb_samples, int channels, int sample_rate, double pts_us) {
+  if (g < 0 || g >= J.nb_ists || J.ists[g].js_dec != 2) return fail(0, "Bad input stream");
+  InputStream *ist = &J.ists[g];
+  /* find this frame's trim instructions (matched by timestamp; packets without any were not queued) */
+  int skip_start = 0, skip_end = 0;
+  JsTrim t;
+  while (isfinite(pts_us) && av_fifo_peek(ist->js_trims, &t, 1, 0) >= 0) {
+    if (t.pts_us == AV_NOPTS_VALUE || t.pts_us < pts_us - 1000) {
+      av_fifo_drain2(ist->js_trims, 1); /* that packet produced no output */
+      continue;
+    }
+    if (t.pts_us <= pts_us + 1000) {
+      av_fifo_drain2(ist->js_trims, 1);
+      if (t.discard) {
+        ist->last_pts = av_rescale_q((int64_t)llround(pts_us), AV_TIME_BASE_Q, ist->st->time_base) +
+                        av_rescale_q(nb_samples, (AVRational){1, sample_rate}, ist->st->time_base);
+        return 0;
+      }
+      skip_start = FFMIN(t.skip_start, nb_samples);
+      skip_end = FFMIN(t.skip_end, nb_samples - skip_start);
+    }
+    break;
+  }
+  int keep = nb_samples - skip_start - skip_end;
+  if (keep <= 0) return 0;
+  AVFrame *f = av_frame_alloc();
+  if (!f) return AVERROR(ENOMEM);
+  f->format = AV_SAMPLE_FMT_FLTP;
+  f->nb_samples = keep;
+  f->sample_rate = sample_rate;
+  av_channel_layout_default(&f->ch_layout, channels);
+  int ret = av_frame_get_buffer(f, 0);
+  if (ret < 0) {
+    av_frame_free(&f);
+    return ret;
+  }
+  for (int c = 0; c < channels; c++)
+    memcpy(f->extended_data[c], data + (size_t)c * nb_samples + skip_start, sizeof(float) * keep);
+  if (isfinite(pts_us)) {
+    int64_t start_us = (int64_t)llround(pts_us) + av_rescale(skip_start, AV_TIME_BASE, sample_rate);
+    f->pts = av_rescale_q(start_us, AV_TIME_BASE_Q, ist->st->time_base);
+  } else {
+    f->pts = ist->last_pts;
+  }
+  if (f->pts != AV_NOPTS_VALUE)
+    ist->last_pts = f->pts + av_rescale_q(keep + skip_end, (AVRational){1, sample_rate}, ist->st->time_base);
+  f->time_base = ist->st->time_base;
+  ret = push_frame(ist, f);
+  av_frame_free(&f);
+  return ret;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int xf_js_decoder_done(int g) {
+  if (g < 0 || g >= J.nb_ists) return fail(0, "Bad input stream");
+  InputStream *ist = &J.ists[g];
+  if (!ist->js_eof_pending || ist->eof) return 0;
+  ist->js_eof_pending = 0;
+  int ret = finish_decoding(ist);
+  if (J.graph_ready && J.state == ST_INIT) J.state = ST_RUN;
+  return ret;
+}
+
 /* ---- teardown ---------------------------------------------------------------------------- */
 
 EMSCRIPTEN_KEEPALIVE
@@ -1657,6 +1828,7 @@ void xf_close(void) {
       while (av_fifo_read(ist->pending, &f, 1) >= 0) av_frame_free(&f);
       av_fifo_freep2(&ist->pending);
     }
+    av_fifo_freep2(&ist->js_trims);
   }
   for (int i = 0; i < J.nb_files; i++) avformat_close_input(&J.files[i].ic);
   avfilter_inout_free(&J.fc_ins);
@@ -1669,6 +1841,7 @@ void xf_close(void) {
   }
   av_frame_free(&J.frame);
   av_packet_free(&J.pkt);
+  av_packet_free(&J.js_pkt);
   av_free(J.frame_buf);
   av_free(J.files);
   av_free(J.ists);

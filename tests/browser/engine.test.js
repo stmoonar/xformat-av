@@ -152,4 +152,27 @@ describe("engine", () => {
     expect(Number(info.format.duration)).toBeCloseTo(2, 1);
     await e.release(file);
   });
+
+  it("decodes AAC with the browser, keeping the source length (edit list applied)", async () => {
+    const e = await engine();
+    const input = await fixture("apollo11-clip.mp4"); // HE-AAC 22.05 kHz, 0.6 s pre-roll hidden by an edit list
+    const lines = [];
+    const { file } = await e.exec(["-i", input.name, "-vn", "-c:a", "pcm_s16le", "a.wav"], { inputs: [input], onLog: (l) => lines.push(l) });
+    expect(lines.join("\n")).toMatch(/decoded by the browser/);
+    const info = await probeOnHost(new File([file], "a.wav"));
+    expect(Number(info.format.duration)).toBeCloseTo(8.006, 1);
+    await e.release(file);
+  });
+
+  it("falls back to the built-in AAC decoder", async () => {
+    const e = await createEngine({ testHooks: { noBrowserDecoders: true } });
+    const input = await fixture("apollo11-clip.mp4");
+    const lines = [];
+    const { file } = await e.exec(["-i", input.name, "-vn", "-c:a", "pcm_s16le", "a.wav"], { inputs: [input], onLog: (l) => lines.push(l) });
+    expect(lines.join("\n")).not.toMatch(/decoded by the browser/);
+    const info = await probeOnHost(new File([file], "a.wav"));
+    expect(Number(info.format.duration)).toBeCloseTo(8.006, 1);
+    await e.release(file);
+    e.terminate();
+  });
 });
