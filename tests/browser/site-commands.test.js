@@ -145,11 +145,24 @@ describe("merging (filter_complex)", () => {
 });
 
 describe("picture + audio, tags", () => {
-  it("still picture + audio → MP4 (-loop 1, -shortest)", () =>
-    compare(
+  // The host command-line program is not a stable reference here: its multithreaded -shortest overshoots
+  // by a varying amount (40–66 frames for 8 s of audio). Check the intended result instead.
+  it("still picture + audio → MP4 (-loop 1, -shortest)", async () => {
+    const e = await engine();
+    const inputs = await Promise.all(["cake-small.png", "apollo11-clip.mp3"].map(fixture));
+    const { file } = await e.exec(
       ["-loop", "1", "-framerate", "5", "-i", "cake-small.png", "-i", "apollo11-clip.mp3", "-map", "0:v:0", "-map", "1:a:0", ...X264, "-tune", "stillimage", "-r", "5", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", "video.mp4"],
-      ["cake-small.png", "apollo11-clip.mp3"], "video.mp4", { durationTol: 0.3, packetsTol: 3 }
-    ));
+      { inputs }
+    );
+    const info = await probeOnHost(new File([file], "video.mp4"));
+    const [v] = streamsOf(info, "video");
+    const [a] = streamsOf(info, "audio");
+    expect([v.codec_name, v.width, v.height]).toEqual(["h264", 320, 318]);
+    expect(a.codec_name).toBe("aac");
+    expect(Math.abs(Number(v.duration) - Number(a.duration))).toBeLessThanOrEqual(0.3);
+    expect(Number(info.format.duration)).toBeCloseTo(8, 0);
+    await e.release(file);
+  });
   it("MP3 tags + cover art (stream copy)", async () => {
     const { got } = await compare(
       ["-i", "apollo11-clip.mp3", "-i", "cake-small.png", "-map", "0", "-map", "-0:v?", "-map", "-0:d?", "-map", "1:0", "-c", "copy", "-disposition:v", "attached_pic", "-metadata", "title=Apollo 11", "-metadata", "artist=NASA", "-id3v2_version", "3", "tagged.mp3"],
