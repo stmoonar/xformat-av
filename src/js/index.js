@@ -57,7 +57,9 @@ export async function createEngine(options = {}) {
       if (!job) return;
       if (m.type === "progress") {
         const timeUs = m.timeUs || 0;
-        const ratio = job.duration > 0 ? Math.min(1, timeUs / 1e6 / job.duration) : 0;
+        // no duration given: the engine's estimate (longest used input after -ss / -t)
+        const duration = job.duration > 0 ? job.duration : (m.expectedUs || 0) / 1e6;
+        const ratio = duration > 0 ? Math.min(1, timeUs / 1e6 / duration) : 0;
         job.onProgress?.({ time: timeUs / 1e6, ratio });
       } else if (m.type === "log") {
         job.onLog?.(m.line, m.level);
@@ -149,7 +151,8 @@ export async function createEngine(options = {}) {
       for (const w of parsed.warnings) opts.onLog?.(`warning: ${w}`, 24);
       const task = run(parsed.spec, {
         ...opts,
-        inputs: parsed.inputs.map((i) => inputs[i]),
+        // mounted in the caller's order: spec paths use the index into `inputs` ("/in/<index>/<name>")
+        inputs,
         outputs: [parsed.output],
       });
       const output = parsed.output;

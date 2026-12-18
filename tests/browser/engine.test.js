@@ -32,6 +32,20 @@ describe("engine", () => {
     await e.release(file);
   });
 
+  it("estimates the length for progress when none is given (-ss / -t applied)", async () => {
+    const e = await engine();
+    const input = await fixture("apollo11-clip.mp4");
+    const seen = [];
+    const { file } = await e.exec(["-ss", "2", "-i", input.name, "-t", "3", "-c:v", "libvpx", "-b:v", "300k", "-an", "cut.webm"], {
+      inputs: [input],
+      onProgress: (p) => seen.push(p),
+    });
+    const last = seen[seen.length - 1];
+    expect(last.ratio).toBeGreaterThan(0.95);
+    expect(last.time).toBeLessThan(3.2);
+    await e.release(file);
+  });
+
   it("cancels between steps, removes the temporary output and stays usable", async () => {
     const e = await engine();
     const input = await fixture("apollo11-clip.mp4");
@@ -188,5 +202,21 @@ describe("engine", () => {
     expect([v2.width, v2.height]).toEqual([320, 180]);
     expect(Math.abs(v2.side_data_list?.find((d) => "rotation" in d)?.rotation)).toBe(90);
     await e.release(copy.file);
+  });
+
+  it("resolves -i names whatever the order of the inputs list, and same-named files in turn", async () => {
+    const e = await engine();
+    const mp4 = await fixture("apollo11-clip.mp4");
+    const mp3 = await fixture("apollo11-clip.mp3");
+    const r1 = await e.exec(["-i", mp4.name, "-i", mp3.name, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-shortest", "mix.mkv"], { inputs: [mp3, mp4] });
+    const s1 = (await probeOnHost(new File([r1.file], "mix.mkv"))).streams.map((s) => s.codec_name);
+    expect(s1).toEqual(["h264", "mp3"]);
+    await e.release(r1.file);
+    const portrait = await fixture("apollo11-clip-portrait.mp4");
+    const twin = new File([portrait], mp4.name, { type: "video/mp4" }); // same name, different file
+    const r2 = await e.exec(["-i", mp4.name, "-i", mp4.name, "-map", "1:v:0", "-c", "copy", "second.mp4"], { inputs: [mp4, twin] });
+    const v = streamsOf(await probeOnHost(new File([r2.file], "second.mp4")), "video")[0];
+    expect([v.width, v.height]).toEqual([100, 180]);
+    await e.release(r2.file);
   });
 });

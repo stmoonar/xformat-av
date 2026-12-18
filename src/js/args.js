@@ -124,7 +124,10 @@ export function argsToSpec(args, ctx) {
     switch (a) {
       case "-i": {
         const name = v();
-        const idx = ctx.inputs.indexOf(name);
+        // two files with the same name (e.g. merging clip.mp4 from two folders): the n-th "-i clip.mp4"
+        // is the n-th such file; naming one file more often than provided reads it again
+        let idx = ctx.inputs.findIndex((n, i) => n === name && !used.includes(i));
+        if (idx < 0) idx = ctx.inputs.indexOf(name);
         if (idx < 0) throw new ArgsError(`Input ${name} was not provided`, a);
         const input = { path: `${inputDir(idx)}/${name}` };
         if (pending.ss !== undefined) input.ss = pending.ss;

@@ -420,7 +420,7 @@ async function runJob(msg) {
       const now = performance.now();
       if (now - lastProgress > PROGRESS_MS) {
         lastProgress = now;
-        post({ type: "progress", id, timeUs: core._xf_out_time_us() });
+        post({ type: "progress", id, timeUs: core._xf_out_time_us(), expectedUs: core._xf_expected_us() });
       }
       if (now - lastYield > YIELD_MS) {
         await yieldNow();
@@ -428,7 +428,7 @@ async function runJob(msg) {
       }
     }
     if (pendingError) throw pendingError;
-    post({ type: "progress", id, timeUs: core._xf_out_time_us() });
+    post({ type: "progress", id, timeUs: core._xf_out_time_us(), expectedUs: core._xf_expected_us() });
     for (const st of encoders.values()) st.encoder.close();
     for (const d of decoders.values()) d.close();
     core._xf_close();

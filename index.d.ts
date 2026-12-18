@@ -50,14 +50,14 @@ export interface EngineOptions {
 export interface Progress {
   /** Seconds of output written so far. */
   time: number;
-  /** time / duration, 0 when no duration was given. Between 0 and 1. */
+  /** time / duration, between 0 and 1; 0 when the length is unknown. */
   ratio: number;
 }
 
 export interface RunOptions {
   /** Input files. In `exec`, an argument like `-i clip.mov` refers to the input whose `name` is "clip.mov". */
   inputs?: File[];
-  /** Expected output length in seconds; used only to compute `Progress.ratio`. */
+  /** Expected output length in seconds; used only to compute `Progress.ratio`. Default: the longest input used, after -ss / -t. */
   duration?: number;
   onProgress?(progress: Progress): void;
   /** Engine log lines; `level` uses the libav scale (16 error, 24 warning, 32 info). */

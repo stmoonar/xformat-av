@@ -146,6 +146,7 @@ static struct {
   int shortest;
   int64_t shortest_end_us;
   int64_t out_time_us;
+  int64_t expected_us;    /* expected output length for progress, 0 = unknown */
   int read_rr;
   int events[64];
   int event_osts[64];
@@ -1454,6 +1455,24 @@ EMSCRIPTEN_KEEPALIVE
 void xf_set_log_level(int level) { av_log_set_level(level); }
 
 EMSCRIPTEN_KEEPALIVE
+/* Expected output length, for progress when the caller gives none: the longest input that is used,
+   after -ss / -t / -stream_loop. Unknown (0) when no used input has a known, finite length. */
+static int64_t expected_length(void) {
+  int64_t best = 0;
+  for (int i = 0; i < J.nb_files; i++) {
+    InputFile *f = &J.files[i];
+    if (!f->needed) continue;
+    int64_t len = INT64_MAX;
+    if (f->ic->duration != AV_NOPTS_VALUE && f->ic->duration > 0 && f->loops_left >= 0) {
+      int64_t per = f->ic->duration - (f->start_time > 0 ? f->start_time : 0);
+      if (per > 0) len = per * (f->loops_left + 1);
+    }
+    if (f->recording_time != INT64_MAX) len = FFMIN(len, f->recording_time);
+    if (len != INT64_MAX) best = FFMAX(best, len);
+  }
+  return best;
+}
+
 int xf_open(const char *json) {
   memset(&J, 0, sizeof(J));
   av_log_set_callback(log_cb);
@@ -1490,6 +1509,7 @@ int xf_open(const char *json) {
     if ((ret = write_header()) < 0) return ret;
   }
   J.state = J.need_graph && !J.graph_ready ? ST_INIT : ST_RUN;
+  J.expected_us = expected_length();
   return 0;
 }
 
@@ -1649,6 +1669,7 @@ EMSCRIPTEN_KEEPALIVE int xf_frame_height(void) { return J.frame_h; }
 EMSCRIPTEN_KEEPALIVE double xf_frame_pts_us(void) { return J.frame_pts_us; }
 EMSCRIPTEN_KEEPALIVE double xf_frame_duration_us(void) { return J.frame_dur_us; }
 EMSCRIPTEN_KEEPALIVE double xf_out_time_us(void) { return (double)J.out_time_us; }
+EMSCRIPTEN_KEEPALIVE double xf_expected_us(void) { return (double)J.expected_us; }
 
 /* JSON description of an output stream for the browser encoder. Free with xf_free. */
 EMSCRIPTEN_KEEPALIVE
