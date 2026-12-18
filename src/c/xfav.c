@@ -80,13 +80,15 @@ typedef struct InputStream {
   int js_dec;             /* AAC decoded by the browser: 1 = asking, 2 = yes, -1 = no (wasm decoder) */
   int js_eof_pending;
   AVFifo *js_trims;       /* per packet sent to the browser: what FFmpeg's decoder would drop */
+  int js_skip;            /* samples still to drop from the start; like the decoder's skip_samples it
+                             runs across frames (a discarded frame uses up its share) */
 } InputStream;
 
 /* Container instructions the browser decoder does not see: packets marked "discard" (edit-list pre-roll)
    and AV_PKT_DATA_SKIP_SAMPLES (encoder delay / padding). FFmpeg's decoders apply them; so do we. */
 typedef struct JsTrim {
   int64_t pts_us;
-  int skip_start, skip_end, discard;
+  int skip_start, skip_end, discard, has_skip;
 } JsTrim;
 
 typedef struct InputFile {
@@ -957,10 +959,11 @@ static int read_file(int fi) {
       size_t sd_size = 0;
       const uint8_t *sd = av_packet_get_side_data(pkt, AV_PKT_DATA_SKIP_SAMPLES, &sd_size);
       if (sd && sd_size >= 10) {
-        t.skip_start = AV_RL32(sd);
-        t.skip_end = AV_RL32(sd + 4);
+        t.skip_start = FFMAX(0, (int)AV_RL32(sd));
+        t.skip_end = (int)AV_RL32(sd + 4);
+        t.has_skip = 1;
       }
-      if (t.discard || t.skip_start || t.skip_end) av_fifo_write(ist->js_trims, &t, 1);
+      if (t.discard || t.has_skip) av_fifo_write(ist->js_trims, &t, 1);
       av_packet_unref(J.js_pkt);
       ret = av_packet_ref(J.js_pkt, pkt);
       if (ret >= 0) {
@@ -1456,6 +1459,7 @@ int xf_open(const char *json) {
   av_log_set_callback(log_cb);
   J.spec = cJSON_Parse(json);
   if (!J.spec) return fail(0, "Invalid job description (JSON)");
+  av_log_set_level((int)jnum(J.spec, "log_level", AV_LOG_INFO));
   J.frame = av_frame_alloc();
   J.pkt = av_packet_alloc();
   J.js_pkt = av_packet_alloc();
@@ -1752,25 +1756,36 @@ int xf_push_audio(int g, const float *data, int nb_samples, int channels, int sa
   if (g < 0 || g >= J.nb_ists || J.ists[g].js_dec != 2) return fail(0, "Bad input stream");
   InputStream *ist = &J.ists[g];
   /* find this frame's trim instructions (matched by timestamp; packets without any were not queued) */
+  /* Same order as FFmpeg's decode.c (discard_samples): side data resets the running skip count, a
+     discarded frame uses up its length of it, then the rest of the count comes off this frame's start. */
   int skip_start = 0, skip_end = 0;
   JsTrim t;
   while (isfinite(pts_us) && av_fifo_peek(ist->js_trims, &t, 1, 0) >= 0) {
     if (t.pts_us == AV_NOPTS_VALUE || t.pts_us < pts_us - 1000) {
       av_fifo_drain2(ist->js_trims, 1); /* that packet produced no output */
+      if (t.has_skip) ist->js_skip = t.skip_start;
       continue;
     }
     if (t.pts_us <= pts_us + 1000) {
       av_fifo_drain2(ist->js_trims, 1);
+      if (t.has_skip) {
+        ist->js_skip = t.skip_start;
+        if (t.skip_end > 0 && t.skip_end < nb_samples) skip_end = t.skip_end;
+      }
       if (t.discard) {
+        ist->js_skip = FFMAX(0, ist->js_skip - nb_samples);
         ist->last_pts = av_rescale_q((int64_t)llround(pts_us), AV_TIME_BASE_Q, ist->st->time_base) +
                         av_rescale_q(nb_samples, (AVRational){1, sample_rate}, ist->st->time_base);
         return 0;
       }
-      skip_start = FFMIN(t.skip_start, nb_samples);
-      skip_end = FFMIN(t.skip_end, nb_samples - skip_start);
     }
     break;
   }
+  if (ist->js_skip > 0) {
+    skip_start = FFMIN(ist->js_skip, nb_samples);
+    ist->js_skip -= skip_start;
+  }
+  skip_end = FFMIN(skip_end, nb_samples - skip_start);
   int keep = nb_samples - skip_start - skip_end;
   if (keep <= 0) return 0;
   AVFrame *f = av_frame_alloc();
