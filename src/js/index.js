@@ -31,7 +31,6 @@ const jobTime = (name) => parseInt(String(name).split("-")[0], 36);
  */
 export async function createEngine(options = {}) {
   const wasmURL = String(options.wasmURL || new URL("./core.wasm", import.meta.url));
-  const workerURL = options.workerURL || new URL("./worker.js", import.meta.url);
   const opfsDir = options.opfsDir || DEFAULT_OPFS_DIR;
   const testHooks = options.testHooks || {};
   const pending = new Map(); // id -> { resolve, reject, onProgress, onLog, duration }
@@ -40,7 +39,10 @@ export async function createEngine(options = {}) {
   let ready = null;
 
   const start = () => {
-    worker = new Worker(workerURL, { type: "module", name: "xformat-av" });
+    // Written out literally so bundlers (Vite, webpack 5, Parcel) see the worker and bundle it with core.js
+    worker = options.workerURL
+      ? new Worker(options.workerURL, { type: "module", name: "xformat-av" })
+      : new Worker(new URL("./worker.js", import.meta.url), { type: "module", name: "xformat-av" });
     ready = new Promise((resolve, reject) => {
       const onMessage = (e) => {
         const m = e.data;

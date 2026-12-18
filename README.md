@@ -44,7 +44,7 @@ Call `engine.sweep()` once when your page starts. It deletes results left behind
 
 ### Hosting the files
 
-`createEngine()` loads `worker.js` and `core.wasm` from the package folder (`new URL("./worker.js", import.meta.url)`). If your bundler does not copy them, serve these files from one folder and pass their URLs:
+`createEngine()` starts the worker with `new Worker(new URL("./worker.js", import.meta.url))` and loads `new URL("./core.wasm", import.meta.url)`. Vite, webpack 5 and Parcel recognise both and copy the files into your build. If your setup does not, serve these files from one folder and pass their URLs:
 
 ```
 dist/worker.js  dist/core.js  dist/opfsfs.js  dist/core.wasm
