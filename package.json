@@ -53,7 +53,12 @@
     "worker",
     "lgpl"
   ],
-  "homepage": "https://xformat.space",
+  "homepage": "https://github.com/stmoonar/xformat-av#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stmoonar/xformat-av.git"
+  },
+  "bugs": "https://github.com/stmoonar/xformat-av/issues",
   "scripts": {
     "setup": "bash build/setup-emsdk.sh",
     "fetch": "bash build/fetch.sh",
