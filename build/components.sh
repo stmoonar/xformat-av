@@ -6,7 +6,7 @@ DECODERS="
 h264 hevc mpeg4 msmpeg4v1 msmpeg4v2 msmpeg4v3 h263 h263i h263p flv vp6 vp6f vp6a vp8 vp9
 mpeg1video mpeg2video wmv1 wmv2 wmv3 vc1 theora prores mjpeg mjpegb dvvideo
 svq1 svq3 cinepak msvideo1 qtrle rawvideo png gif bmp webp
-aac aac_latm mp3 mp3float mp2 mp2float mp1 ac3 eac3 dca wmav1 wmav2 wmapro vorbis opus flac alac
+aac aac_latm mp3float mp2float mp1float ac3 eac3 dca wmav1 wmav2 wmapro vorbis opus flac alac
 amrnb amrwb pcm_s16le pcm_s16be pcm_s24le pcm_s24be pcm_s32le pcm_f32le pcm_f64le pcm_u8
 pcm_alaw pcm_mulaw adpcm_ima_wav adpcm_ima_qt adpcm_ms
 "

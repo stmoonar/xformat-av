@@ -15,4 +15,10 @@ emcc $OPT_FLAGS -Wall -Wno-deprecated-declarations -I"$PREFIX/include" \
   -sEXPORTED_FUNCTIONS="$EXPORTS" \
   -sEXPORTED_RUNTIME_METHODS='["FS","WORKERFS","HEAPU8","UTF8ToString","stringToNewUTF8"]' \
   -o "$OUT/core.js"
-ls -la "$OUT"/core.*
+# Size pass on the linked module. The libraries are compiled with -O3; -Oz here only shrinks the
+# wasm (about 6%) and measured no slower (VP8+Vorbis transcode of the test clip: 1.40 s either way).
+WASM_OPT="$(dirname "$(command -v emcc)")/../bin/wasm-opt"
+[ -x "$WASM_OPT" ] || WASM_OPT="$EMSDK/upstream/bin/wasm-opt"
+"$WASM_OPT" -Oz --enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int \
+  --enable-sign-ext --enable-mutable-globals "$OUT/core.wasm" -o "$OUT/core.wasm"
+node "$ROOT/build/size-report.mjs"
