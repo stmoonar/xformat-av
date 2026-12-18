@@ -8,12 +8,13 @@ import { join } from "node:path";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 
-function ffprobe(_ctx, base64, name = "out.bin") {
+// extra: more ffprobe options, e.g. ["-show_packets"]
+function ffprobe(_ctx, base64, name = "out.bin", extra = []) {
   const dir = mkdtempSync(join(tmpdir(), "xfav-"));
   const path = join(dir, name);
   try {
     writeFileSync(path, Buffer.from(base64, "base64"));
-    const json = execFileSync("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-count_packets", "-of", "json", path], { encoding: "utf8" });
+    const json = execFileSync("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-count_packets", ...extra, "-of", "json", path], { encoding: "utf8", maxBuffer: 64 << 20 });
     return JSON.parse(json);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -22,7 +23,7 @@ function ffprobe(_ctx, base64, name = "out.bin") {
 
 // Reference result: the same arguments run by the host's ffmpeg command-line program on the same fixtures.
 // Only a test oracle; the host ffmpeg is never shipped. libx264 / libopenh264 names are left as they are.
-function ffmpegRef(_ctx, args, outName) {
+function ffmpegRef(_ctx, args, outName, extra = []) {
   const dir = mkdtempSync(join(tmpdir(), "xfav-ref-"));
   const fixtures = join(process.cwd(), "tests/fixtures");
   try {
@@ -30,7 +31,7 @@ function ffmpegRef(_ctx, args, outName) {
     let mapped = args.map((a, i) => (args[i - 1] === "-i" ? join(fixtures, a) : a === outName ? join(dir, outName) : a === "libvorbis" ? "vorbis" : a));
     if (mapped.includes("vorbis")) mapped.splice(mapped.length - 1, 0, "-strict", "-2");
     execFileSync("ffmpeg", ["-v", "error", "-y", ...mapped], { encoding: "utf8" });
-    const json = execFileSync("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-count_packets", "-of", "json", join(dir, outName)], { encoding: "utf8" });
+    const json = execFileSync("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-count_packets", ...extra, "-of", "json", join(dir, outName)], { encoding: "utf8", maxBuffer: 64 << 20 });
     return JSON.parse(json);
   } finally {
     rmSync(dir, { recursive: true, force: true });

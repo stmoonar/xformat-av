@@ -2,44 +2,21 @@
 // media components), run by this engine and by the host's ffmpeg command-line program on the same fixture.
 // The results must agree on streams, codecs, sizes, sample rates and duration.
 import { describe, expect, it } from "vitest";
-import { commands } from "vitest/browser";
-import { engine, fixture, probeOnHost, streamsOf } from "./helpers.js";
+import { compare as compareWith, engine, fixture, probeOnHost, streamsOf } from "./helpers.js";
+
+// every case also checks where each stream starts and how long it is
+const compare = (args, inputs, out, opts = {}) => compareWith(args, inputs, out, { streamTimes: true, ...opts });
 
 const X264 = ["-c:v", "h264", "-preset", "veryfast", "-pix_fmt", "yuv420p"];
 const VP8 = ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "5"];
 const SCALE_144 = "scale=w=if(gt(iw\\,ih)\\,-2\\,trunc(min(iw\\,144)/2)*2):h=if(gt(iw\\,ih)\\,trunc(min(ih\\,144)/2)*2\\,-2)";
 
-async function compare(args, inputNames, outName, { durationTol = 0.15, packetsTol = 2, checkPackets = true } = {}) {
-  const e = await engine();
-  const inputs = await Promise.all(inputNames.map(fixture));
-  const { file } = await e.exec(args, { inputs });
-  const got = await probeOnHost(new File([file], outName));
-  const ref = await commands.ffmpegRef(args, outName);
-  const kinds = (info) => info.streams.map((s) => s.codec_type).join(",");
-  expect(kinds(got), "stream types").toBe(kinds(ref));
-  ref.streams.forEach((r, i) => {
-    const g = got.streams[i];
-    expect(g.codec_name, `stream ${i} codec`).toBe(r.codec_name);
-    if (r.codec_type === "video") {
-      expect([g.width, g.height], `stream ${i} size`).toEqual([r.width, r.height]);
-      if (checkPackets) expect(Math.abs(Number(g.nb_read_packets) - Number(r.nb_read_packets)), `stream ${i} frames ${g.nb_read_packets} vs ${r.nb_read_packets}`).toBeLessThanOrEqual(packetsTol);
-    }
-    if (r.codec_type === "audio") {
-      expect(Number(g.sample_rate), `stream ${i} rate`).toBe(Number(r.sample_rate));
-      expect(g.channels, `stream ${i} channels`).toBe(r.channels);
-    }
-  });
-  if (ref.format.duration) {
-    expect(Math.abs(Number(got.format.duration) - Number(ref.format.duration)), `duration ${got.format.duration} vs ${ref.format.duration}`).toBeLessThanOrEqual(durationTol);
-  }
-  await e.release(file);
-  return { got, ref, file };
-}
-
 describe("format conversion (FormatConverter)", () => {
   const base = (f) => ["-i", f, "-map_metadata", "0", "-sn", "-dn"];
   it("mp4 → mov, stream copy", () => compare([...base("apollo11-clip.mp4"), "-c", "copy", "-movflags", "+faststart", "out.mov"], ["apollo11-clip.mp4"], "out.mov"));
   it("mov → mkv, stream copy", () => compare([...base("apollo11-clip.mov"), "-c", "copy", "out.mkv"], ["apollo11-clip.mov"], "out.mkv"));
+  it("mp4 → mp4, H.264, audio copied (the HEVC → H.264 command)", () =>
+    compare([...base("apollo11-clip.mp4"), ...X264, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], ["apollo11-clip.mp4"], "out.mp4", { audioPackets: 30 }));
   it("mov → mp4, H.264 + AAC", () =>
     compare([...base("apollo11-clip.mov"), ...X264, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "out.mp4"], ["apollo11-clip.mov"], "out.mp4"));
   it("mp4 → webm, VP8 + Vorbis", () => compare([...base("apollo11-clip.mp4"), ...VP8, "-b:v", "1M", "-c:a", "libvorbis", "-q:a", "6", "out.webm"], ["apollo11-clip.mp4"], "out.webm"));
@@ -62,11 +39,13 @@ describe("format conversion (FormatConverter)", () => {
 describe("video compression (VideoCompressor)", () => {
   it("bitrate + short side 144, AAC", () =>
     compare(["-i", "apollo11-clip.mp4", ...X264, "-b:v", "300k", "-maxrate", "300k", "-bufsize", "600k", "-vf", SCALE_144, "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip.mp4"], "compressed.mp4"));
+  // audio packets that arrive before the browser encoder's first output wait for the header: they must
+  // keep their timestamps (they were all written at 0)
   it("bitrate, audio copied", () =>
-    compare(["-i", "apollo11-clip.mp4", ...X264, "-b:v", "200k", "-maxrate", "200k", "-bufsize", "400k", "-c:a", "copy", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip.mp4"], "compressed.mp4"));
+    compare(["-i", "apollo11-clip.mp4", ...X264, "-b:v", "200k", "-maxrate", "200k", "-bufsize", "400k", "-c:a", "copy", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip.mp4"], "compressed.mp4", { audioPackets: 30 }));
   // AVI keeps only decode times: the frames a B-frame decoder returns at the end have no timestamp
   it("HEVC AVI (B-frames) → MP4", () =>
-    compare(["-i", "apollo11-clip-hevc.avi", ...X264, "-b:v", "300k", "-maxrate", "300k", "-bufsize", "600k", "-c:a", "copy", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip-hevc.avi"], "compressed.mp4"));
+    compare(["-i", "apollo11-clip-hevc.avi", ...X264, "-b:v", "300k", "-maxrate", "300k", "-bufsize", "600k", "-c:a", "copy", "-movflags", "+faststart", "compressed.mp4"], ["apollo11-clip-hevc.avi"], "compressed.mp4", { audioPackets: 30 }));
   it("webm, no audio", () => compare(["-i", "apollo11-clip.mp4", ...VP8, "-b:v", "200k", "-maxrate", "200k", "-bufsize", "400k", "-an", "compressed.webm"], ["apollo11-clip.mp4"], "compressed.webm"));
 });
 

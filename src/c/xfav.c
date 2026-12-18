@@ -72,7 +72,12 @@ typedef struct InputStream {
   int ready;              /* has a first frame (or reached EOF) */
   int eof;                /* decoder flushed and source closed */
   int64_t last_pts;       /* in st->time_base: where the next frame starts, for frames without pts */
-  int64_t last_end;       /* in st->time_base: end of the last frame sent to the graph (EOF timestamp) */
+  int64_t last_end;       /* in the filter source's time base (video: st->time_base, audio: 1/sample_rate):
+                             end of the last frame sent to the graph (EOF timestamp) */
+  /* audio frames into the graph (audio_ts_process): timestamps of the previous frame and the rescale
+     residue, both in a_tb */
+  AVRational a_tb;
+  int64_t a_last_pts, a_last_dur, a_delta;
   int consumer_ost;       /* simple chain: output stream fed by this input stream, or -1 */
   AVFilterContext *consumer_ctx; /* filter_complex input pad */
   int consumer_pad;
@@ -298,10 +303,10 @@ static int mux_packet(OutputStream *ost, AVPacket *pkt) {
       int ret = write_header();
       if (ret < 0) return ret;
     } else {
+      /* the clone carries pkt->time_base; unref resets the original's to 0/1, so do not copy it back */
       AVPacket *c = av_packet_clone(pkt);
       av_packet_unref(pkt);
       if (!c) return AVERROR(ENOMEM);
-      c->time_base = pkt->time_base;
       if (av_fifo_write(J.mux_queue, &c, 1) < 0) return fail(AVERROR(ENOMEM), "Packet queue full");
       return 0;
     }
@@ -482,8 +487,9 @@ static void encoder_tail(OutputStream *ost, AVBPrint *bp) {
     if (rate) av_bprintf(bp, "%sfps=%s", bp->len ? "," : "", rate);
     const char *pix = jstr(ost->conf, "pix_fmt");
     if (ost->js) {
-      /* H.264 4:2:0 needs even dimensions: drop at most one row / column */
-      av_bprintf(bp, "%scrop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", bp->len ? "," : "");
+      /* H.264 4:2:0 needs even dimensions: drop at most one row / column. Convert first: crop rounds
+         to the input's chroma subsampling, which would cut a 4:1:0 picture to a multiple of 4. */
+      av_bprintf(bp, "%sformat=yuv420p,crop=trunc(iw/2)*2:trunc(ih/2)*2", bp->len ? "," : "");
     } else if (pix) {
       av_bprintf(bp, "%sformat=%s", bp->len ? "," : "", pix);
     } else {
@@ -561,6 +567,8 @@ static int create_source(InputStream *ist, AVFrame *first) {
   } else {
     par->format = first ? first->format : (ist->dec ? ist->dec->sample_fmt : cp->format);
     par->sample_rate = first ? first->sample_rate : cp->sample_rate;
+    /* audio frames arrive in 1/sample_rate (audio_ts_process) */
+    if (par->sample_rate > 0) par->time_base = (AVRational){1, par->sample_rate};
     av_channel_layout_copy(&par->ch_layout, first ? &first->ch_layout : &cp->ch_layout);
     if (!par->ch_layout.nb_channels) av_channel_layout_default(&par->ch_layout, 2);
   }
@@ -777,7 +785,7 @@ static void note_frame_end(InputStream *ist, const AVFrame *frame) {
   if (frame->pts == AV_NOPTS_VALUE) return;
   int64_t dur = frame->duration;
   if (dur <= 0) {
-    if (frame->sample_rate > 0) dur = av_rescale_q(frame->nb_samples, (AVRational){1, frame->sample_rate}, ist->st->time_base);
+    if (frame->sample_rate > 0) dur = av_rescale_q(frame->nb_samples, (AVRational){1, frame->sample_rate}, frame->time_base);
     else dur = video_frame_duration(ist, frame);
   }
   if (frame->pts + dur > ist->last_end || ist->last_end == AV_NOPTS_VALUE) ist->last_end = frame->pts + dur;
@@ -789,7 +797,37 @@ static int close_source(InputStream *ist) {
   return 0;
 }
 
+/* Audio frames enter the graph in 1/sample_rate, as in the command-line program (audio_ts_process in
+   fftools/ffmpeg_dec.c). In a coarse stream time base (AVI: one tick per AC-3 frame) the encoder's
+   re-cut frames (AAC: 1024 samples) would round onto the same tick. av_rescale_delta carries the
+   sub-tick rest from frame to frame so contiguous audio stays contiguous; a jump forward restarts it.
+   In: pts in frame->time_base (st->time_base). Out: pts and duration in 1/sample_rate. */
+static void audio_ts_process(InputStream *ist, AVFrame *f) {
+  AVRational tb_filter = {1, f->sample_rate};
+  if (!ist->a_tb.den) {
+    /* working time base: the frame's own if it is finer and a multiple of the sample rate */
+    ist->a_tb = tb_filter;
+    if (f->time_base.num == 1 && f->time_base.den > tb_filter.den && !(f->time_base.den % tb_filter.den))
+      ist->a_tb = f->time_base;
+  }
+  AVRational tb = ist->a_tb;
+  int64_t pred = ist->a_last_pts == AV_NOPTS_VALUE ? 0 : ist->a_last_pts + ist->a_last_dur;
+  if (f->pts == AV_NOPTS_VALUE) {
+    f->pts = pred;
+    f->time_base = tb;
+  } else if (ist->a_last_pts != AV_NOPTS_VALUE && f->pts > av_rescale_q_rnd(pred, tb, f->time_base, AV_ROUND_UP)) {
+    ist->a_delta = AV_NOPTS_VALUE; /* a gap: start the rounding afresh */
+  }
+  f->pts = av_rescale_delta(f->time_base, f->pts, tb, f->nb_samples, &ist->a_delta, tb);
+  ist->a_last_pts = f->pts;
+  ist->a_last_dur = av_rescale_q(f->nb_samples, tb_filter, tb);
+  f->pts = av_rescale_q(f->pts, tb, tb_filter);
+  f->duration = f->nb_samples;
+  f->time_base = tb_filter;
+}
+
 static int push_frame(InputStream *ist, AVFrame *frame) {
+  if (ist->st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) audio_ts_process(ist, frame);
   note_frame_end(ist, frame);
   if (!J.graph_ready) {
     AVFrame *c = av_frame_clone(frame);
@@ -1058,6 +1096,14 @@ static int open_inputs(const cJSON *inputs) {
     if (ret < 0) return fail(ret, "Could not open input %d", i);
     ret = avformat_find_stream_info(f->ic, NULL);
     if (ret < 0) return fail(ret, "Could not read stream info of input %d", i);
+    /* A channel count without a layout (AVI, ASF, WAV, AIFF...) gets the default layout for that
+       count, like the command-line program (guess_input_channel_layout): encoders such as AAC refuse
+       "2 channels", and decoders, stream copy and the filter graph all start from codecpar. */
+    for (unsigned s = 0; s < f->ic->nb_streams; s++) {
+      AVCodecParameters *cp = f->ic->streams[s]->codecpar;
+      if (cp->codec_type == AVMEDIA_TYPE_AUDIO && cp->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC && cp->ch_layout.nb_channels > 0)
+        av_channel_layout_default(&cp->ch_layout, cp->ch_layout.nb_channels);
+    }
     double ss = jnum(in, "ss", 0), t = jnum(in, "t", 0);
     f->start_time = (int64_t)llround(ss * AV_TIME_BASE);
     f->recording_time = t > 0 ? (int64_t)llround(t * AV_TIME_BASE) : INT64_MAX;
@@ -1086,6 +1132,7 @@ static int open_inputs(const cJSON *inputs) {
       ist->consumer_ost = -1;
       ist->last_pts = AV_NOPTS_VALUE;
       ist->last_end = AV_NOPTS_VALUE;
+      ist->a_last_pts = ist->a_delta = AV_NOPTS_VALUE;
       ist->st->discard = AVDISCARD_ALL;
     }
   }
@@ -1323,11 +1370,22 @@ static int open_output(const cJSON *out) {
         ist->copy_osts[ist->nb_copy++] = i;
         ret = avcodec_parameters_copy(ost->st->codecpar, ist->st->codecpar);
         if (ret < 0) return ret;
-        ost->st->codecpar->codec_tag = 0;
+        AVCodecParameters *cp = ost->st->codecpar;
+        /* keep the input's codec tag (e.g. hvc1) where the output format accepts it, else let the
+           muxer choose; same rule as the command-line program (streamcopy_init) */
+        const struct AVCodecTag *const *ct = J.oc->oformat->codec_tag;
+        unsigned int tag_tmp;
+        if (ct && av_codec_get_id(ct, cp->codec_tag) != cp->codec_id && av_codec_get_tag2(ct, cp->codec_id, &tag_tmp))
+          cp->codec_tag = 0;
         ost->st->time_base = ist->st->time_base;
         ost->st->avg_frame_rate = ist->st->avg_frame_rate;
         ost->st->r_frame_rate = ist->st->r_frame_rate;
-        ost->st->sample_aspect_ratio = ist->st->sample_aspect_ratio;
+        /* one aspect ratio for stream and codec (muxers such as Matroska refuse a mismatch): the
+           container's if it states one, else the codec's, like the command-line program */
+        if (cp->codec_type == AVMEDIA_TYPE_VIDEO) {
+          AVRational sar = ist->st->sample_aspect_ratio.num ? ist->st->sample_aspect_ratio : cp->sample_aspect_ratio;
+          ost->st->sample_aspect_ratio = cp->sample_aspect_ratio = sar;
+        }
         ost->st->disposition = ist->st->disposition;
       } else {
         if (ist->decode) return fail(0, "Input %d stream %d is used twice for filtering", ist->file, ist->index);

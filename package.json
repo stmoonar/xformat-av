@@ -1,6 +1,6 @@
 {
   "name": "xformat-av",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Convert, cut and filter audio and video in the browser with a small single-threaded WebAssembly engine. Writes output straight to disk (OPFS), encodes H.264 with the browser's own encoder, needs no COOP/COEP. LGPL.",
   "type": "module",
   "license": "LGPL-2.1-or-later",
